@@ -44,7 +44,7 @@ impl Plan {
             .arg("rustc")
             .arg("--quiet")
             .arg("--message-format=json-render-diagnostics");
-        options.configure(&mut cargo);
+        options.configure(&mut cargo)?;
         cargo
             .args(["--", MARK, "--print=cfg"])
             .env("RUSTC_WORKSPACE_WRAPPER", env::current_exe()?)

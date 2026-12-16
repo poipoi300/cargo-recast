@@ -630,6 +630,86 @@ fn follows_tracked_sources_even_when_the_lockfile_is_untracked() {
 }
 
 #[test]
+fn virtual_workspace_picks_the_requested_binary_and_watches_the_member() {
+    let temp = project(false);
+    let ws = temp.path();
+    let member = ws.join("main");
+    let manifest = member.join("Cargo.toml");
+    let source = fs::read_to_string(&manifest).unwrap();
+    fs::write(&manifest, source.replace("[workspace]", "")).unwrap();
+    fs::rename(member.join("Cargo.lock"), ws.join("Cargo.lock")).unwrap();
+    fs::write(
+        ws.join("Cargo.toml"),
+        "[workspace]\nmembers=['main']\ndefault-members=['main']\nresolver='3'\n",
+    )
+    .unwrap();
+    let live = Live::start(ws, false);
+    let initial = live.frame();
+    fs::write(member.join("src/view.rs"), VIEW.replace("Sound", "Volume")).unwrap();
+    let current = live.result(|r| r["loaded"] == 1 || r["error"].is_string());
+    assert_eq!(current["status"], "updated", "{current}");
+    assert_eq!(live.frame(), initial.replace("Sound", "Volume"));
+    assert_eq!(json(&member, "check")["status"], "checked");
+}
+
+#[test]
+fn virtual_workspace_respects_default_members_and_never_guesses_on_ties() {
+    let temp = tempfile::tempdir().unwrap();
+    let ws = temp.path();
+    for member in ["one", "two"] {
+        let package = ws.join(member);
+        fs::create_dir_all(package.join("examples")).unwrap();
+        fs::write(package.join("Cargo.toml"), format!("[package]\nname='{member}'\nversion='0.1.0'\nedition='2024'\ndefault-run='game'\n[[bin]]\nname='game'\npath='entry.rs'\n[[bin]]\nname='{member}'\npath='other.rs'\n")).unwrap();
+        for path in ["entry.rs", "other.rs", "examples/menu.rs"] {
+            fs::write(
+                package.join(path),
+                format!("fn main() {{ println!(\"{member}/{path}\"); }}"),
+            )
+            .unwrap();
+        }
+    }
+    let run = |dir: &Path, args: &[&str]| {
+        command(CLI, dir)
+            .arg("--offline")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let manifest = "[workspace]\nmembers=['one','two']\nresolver='3'\n";
+    fs::write(ws.join("Cargo.toml"), manifest).unwrap();
+    let ambiguous = run(ws, &["--bin", "game"]);
+    assert!(!ambiguous.status.success());
+    assert!(
+        String::from_utf8_lossy(&ambiguous.stderr).contains("-p PACKAGE"),
+        "{ambiguous:?}"
+    );
+    assert_eq!(output(run(ws, &["--bin", "two"])), "two/other.rs");
+    assert_eq!(
+        output(run(ws, &["-p", "one", "--bin", "game"])),
+        "one/entry.rs"
+    );
+    fs::write(
+        ws.join("Cargo.toml"),
+        format!("{manifest}default-members=['one']\n"),
+    )
+    .unwrap();
+    assert_eq!(output(run(ws, &[])), "one/entry.rs");
+    assert_eq!(
+        output(run(ws, &["--example", "menu"])),
+        "one/examples/menu.rs"
+    );
+    assert_eq!(output(run(&ws.join("two"), &[])), "two/entry.rs");
+    assert_eq!(output(run(ws, &["-p", "two"])), "two/entry.rs");
+    assert_eq!(output(run(ws, &["-p", "two@0.1.0"])), "two/entry.rs");
+    let absent = run(&ws.join("two"), &["--bin", "one"]);
+    assert!(
+        !absent.status.success(),
+        "ran a different package: {absent:?}"
+    );
+    assert!(String::from_utf8_lossy(&absent.stderr).contains("-p PACKAGE"));
+}
+
+#[test]
 fn member_with_root_level_bin_and_transitive_deps_outside_git() {
     let temp = tempfile::tempdir().unwrap();
     let ws = temp.path();

@@ -1,5 +1,7 @@
+use anyhow::{Result, bail, ensure};
 use clap::{Args, Parser, Subcommand};
-use std::{ffi::OsString, process::Command};
+use serde::Deserialize;
+use std::{env, ffi::OsString, path::PathBuf, process::Command};
 
 /// Apply changes to a running Rust binary without clearing its state.
 #[derive(Parser)]
@@ -71,7 +73,29 @@ pub struct Launch {
 }
 
 impl Launch {
-    pub fn configure(&self, cmd: &mut Command) {
+    pub fn configure(&self, cmd: &mut Command) -> Result<()> {
+        // cargo rustc needs a concrete package, even at a virtual workspace
+        // root with exactly one default member. Resolve only on first launch.
+        let implicit_target = self.bin.is_none() && self.example.is_none();
+        if self.package.is_none() || implicit_target {
+            let mut metadata = Command::new(cmd.get_program());
+            metadata.args(["metadata", "--no-deps", "--format-version=1"]);
+            self.cargo_flags(&mut metadata);
+            let out = metadata.output()?;
+            ensure!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let workspace: Workspace = serde_json::from_slice(&out.stdout)?;
+            let (package, binary) = workspace.target(self)?;
+            if self.package.is_none() {
+                cmd.arg("--package").arg(package);
+            }
+            if implicit_target {
+                cmd.arg("--bin").arg(binary);
+            }
+        }
         for (key, value) in [
             ("--package", &self.package),
             ("--bin", &self.bin),
@@ -82,14 +106,97 @@ impl Launch {
                 cmd.arg(key).arg(v);
             }
         }
-        for (key, enabled) in [
-            ("--no-default-features", self.no_default_features),
-            ("--locked", self.locked),
-            ("--offline", self.offline),
-        ] {
+        if self.no_default_features {
+            cmd.arg("--no-default-features");
+        }
+        self.cargo_flags(cmd);
+        Ok(())
+    }
+
+    fn cargo_flags(&self, cmd: &mut Command) {
+        for (key, enabled) in [("--locked", self.locked), ("--offline", self.offline)] {
             if enabled {
                 cmd.arg(key);
             }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct Workspace {
+    packages: Vec<Package>,
+    workspace_default_members: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct Package {
+    id: String,
+    name: String,
+    manifest_path: PathBuf,
+    default_run: Option<String>,
+    targets: Vec<Target>,
+}
+
+#[derive(Deserialize)]
+struct Target {
+    name: String,
+    kind: Vec<String>,
+}
+
+impl Workspace {
+    fn target(&self, launch: &Launch) -> Result<(&str, &str)> {
+        let kind = if launch.example.is_some() {
+            "example"
+        } else {
+            "bin"
+        };
+        let requested = launch.bin.as_ref().or(launch.example.as_ref());
+        let cwd = env::current_dir()?.canonicalize()?;
+        let nearest = cwd
+            .ancestors()
+            .map(|dir| dir.join("Cargo.toml"))
+            .find(|p| p.is_file());
+        let mut member = None;
+        for package in &self.packages {
+            let selected = if let Some(name) = &launch.package {
+                // Cargo still validates the version constraint on the
+                // original package spec passed to rustc.
+                let plain = name.split_once('@').map_or(name.as_str(), |(n, _)| n);
+                plain == package.name || name == &package.id
+            } else {
+                nearest.as_ref() == Some(&package.manifest_path.canonicalize()?)
+            };
+            if selected {
+                member = Some(&package.id);
+                break;
+            }
+        }
+        ensure!(
+            launch.package.is_none() || member.is_some(),
+            "No matching package. Use -p PACKAGE --{kind} NAME"
+        );
+        let mut matches = vec![];
+        for package in &self.packages {
+            let default = self.workspace_default_members.contains(&package.id);
+            // Never launch a sibling application's binary by accident.
+            if member.is_some_and(|id| id != &package.id)
+                || (member.is_none() && requested.is_none() && !default)
+            {
+                continue;
+            }
+            let name = requested.or(package.default_run.as_ref());
+            for target in &package.targets {
+                if target.kind.iter().any(|k| k == kind) && name.is_none_or(|n| n == &target.name) {
+                    matches.push((default, package.name.as_str(), target.name.as_str()));
+                }
+            }
+        }
+        let priority = matches.iter().map(|m| m.0).max();
+        matches.retain(|m| Some(m.0) == priority);
+        match matches.as_slice() {
+            [(_, package, binary)] => Ok((package, binary)),
+            [] => bail!("No matching {kind} target. Use -p PACKAGE --{kind} NAME"),
+            _ => bail!("Several {kind} targets match. Select one with -p PACKAGE --{kind} NAME"),
         }
     }
 }
