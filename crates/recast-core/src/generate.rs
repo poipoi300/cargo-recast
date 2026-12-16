@@ -6,10 +6,10 @@ use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::{Ident, Item, parse_quote};
 
-pub(crate) fn fields(module: &Module, slots: &[Slot]) -> Item {
+pub(crate) fn fields(module: &Module, slots: &[Option<Box<Slot>>]) -> Item {
     let members = module.members.iter().filter_map(|item| match item {
         Member::Function(index) => {
-            let slot = &slots[*index];
+            let slot = slots[*index].as_deref().expect("host slot");
             let (id, ty) = (&slot.field, &slot.pointer);
             Some(quote!(pub #id: ::std::option::Option<#ty>,))
         }
@@ -103,13 +103,13 @@ pub extern "C" fn recast_commit() {
 
 // Untouched subtrees are already visible through the resident glob. Keep
 // restricted re-exports here since they are not public across crate boundaries.
-fn needs_source(module: &Module, edits: &[Option<&Slot>]) -> bool {
+pub(super) fn needs_source(module: &Module, edits: &[Option<&Slot>]) -> bool {
     module.restricted_exports
         || module.macro_use
         || module.members.iter().any(|item| match item {
             Member::Use(_) => false,
             Member::Helper(..) | Member::Extension(_) => true,
-            Member::Function(i) => edits[*i].is_some(),
+            Member::Function(i) => edits.get(*i).is_some_and(Option::is_some),
             Member::Child(_, child) => needs_source(child, edits),
         })
 }

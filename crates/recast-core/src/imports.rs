@@ -7,10 +7,12 @@ use std::{
 };
 
 use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
 use syn::{Ident, Item, ItemUse, UseTree, Visibility, spanned::Spanned};
 
 use crate::Index;
 
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Binding {
     pub target: String,
     name: String,
@@ -32,10 +34,28 @@ fn scope(path: &[Ident]) -> String {
 
 // Collect visibility before the host exposes private definitions. A module
 // key ends in ::, keeping it distinct from a function with the same name.
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 pub(crate) struct Access(BTreeMap<String, String>);
 
 impl Access {
+    pub fn inherit(&mut self, imports: &mut Imports, base: &Index, path: &[Ident]) {
+        let prefix = scope(path);
+        fn copy<T: Clone>(from: &BTreeMap<String, T>, to: &mut BTreeMap<String, T>, prefix: &str) {
+            for (key, value) in from
+                .range(prefix.to_owned()..)
+                .take_while(|(key, _)| key.starts_with(prefix))
+            {
+                // The parent records the module's own visibility. Reuse
+                // only its contents, even if the declaration just changed.
+                if key != prefix {
+                    to.insert(key.clone(), value.clone());
+                }
+            }
+        }
+        copy(&base.access.0, &mut self.0, &prefix);
+        copy(&base.imports, imports, &prefix);
+    }
+
     pub fn record(&mut self, path: &[Ident], items: &[Item]) {
         let prefix = scope(path);
         let mut types = BTreeSet::new();

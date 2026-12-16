@@ -8,13 +8,16 @@ mod imports;
 mod includes;
 mod model;
 mod parse;
+mod reuse;
 mod visibility;
 
 use anyhow::{Result, ensure};
 use model::{ExtensionImport, Module, Slot};
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 /// Paths are relative to the source snapshot, including the crate root.
@@ -40,14 +43,16 @@ pub struct Program {
     pub modules: Sources,
     pub index: Index,
     root: Module,
-    slots: Vec<Slot>,
+    slots: Vec<Option<Box<Slot>>>,
     extensions: Vec<ExtensionImport>,
 }
 
+#[derive(Serialize, Deserialize)]
 pub struct Index {
     pub functions: Vec<String>,
     bodies: Vec<String>,
-    shape: BTreeMap<PathBuf, Vec<Definition>>,
+    shape: BTreeMap<PathBuf, Arc<Vec<Definition>>>,
+    regions: BTreeMap<PathBuf, reuse::Region>,
     declared: BTreeSet<String>,
     extra: BTreeMap<String, String>,
     documented_extras: BTreeSet<String>,
@@ -60,6 +65,7 @@ pub struct Index {
     strict_docs: bool,
 }
 
+#[derive(Serialize, Deserialize)]
 struct Definition {
     line: usize,
     label: String,
@@ -129,12 +135,12 @@ impl Program {
 
     /// Resolve out-of-line modules from the supplied snapshot without reading disk.
     pub fn parse(entry: &Path, files: &Sources) -> Result<Self> {
-        parse::parse(entry, files, true, None)
+        parse::parse(entry, files, true, None, None)
     }
 
     /// Index candidate files without rebuilding the initial entry point.
     pub fn candidate(entry: &Path, files: &Sources) -> Result<Self> {
-        parse::parse(entry, files, false, None)
+        parse::parse(entry, files, false, None, None)
     }
 }
 
@@ -164,7 +170,18 @@ impl Index {
     /// Keep newly added helpers in the revision rather than allocating
     /// new slots in a running host.
     pub fn candidate(&self, entry: &Path, files: &Sources) -> Result<Program> {
-        parse::parse(entry, files, false, Some(self))
+        parse::parse(entry, files, false, Some(self), None)
+    }
+
+    /// Reuse untouched out-of-line modules when preparing a change from
+    /// the supplied active revision. The index owns the original bytes.
+    pub fn candidate_reusing(
+        &self,
+        entry: &Path,
+        active: &Self,
+        files: &Sources,
+    ) -> Result<Program> {
+        parse::parse(entry, files, false, Some(self), Some(active))
     }
 
     /// Produce one loadable revision. Returning to the host version clears its slot.
@@ -185,16 +202,17 @@ impl Index {
             .collect();
         // New helper functions live in a revision. Regenerate previously
         // replaced bodies when a helper changes, including indirect calls.
-        let edits: Vec<_> = accepted
-            .bodies
-            .iter()
-            .zip(&next.slots)
-            .enumerate()
-            .map(|(i, (old, new))| {
-                (old != &new.normal || (!helpers.is_empty() && self.bodies[i] != new.normal))
-                    .then_some(new)
-            })
-            .collect();
+        let mut edits = Vec::with_capacity(next.slots.len());
+        for (i, slot) in next.slots.iter().enumerate() {
+            let body = &next.index.bodies[i];
+            let changed =
+                body != &accepted.bodies[i] || (!helpers.is_empty() && body != &self.bodies[i]);
+            ensure!(
+                !changed || slot.is_some(),
+                "revision prepared against a different active snapshot"
+            );
+            edits.push(if changed { slot.as_deref() } else { None });
+        }
         let mut patch = generate::revision(&next.root, &self.bodies, &edits, &next.extensions);
         patch.changed.extend(helpers);
         Ok(patch)
@@ -203,7 +221,14 @@ impl Index {
     fn compatible(&self, other: &Self) -> Result<()> {
         self.check_imports(other)?;
         for (path, shape) in &self.shape {
-            let current = other.shape.get(path).map(Vec::as_slice).unwrap_or(&[]);
+            if other
+                .shape
+                .get(path)
+                .is_some_and(|current| Arc::ptr_eq(shape, current))
+            {
+                continue;
+            }
+            let current = other.shape.get(path).map(|d| d.as_slice()).unwrap_or(&[]);
             if self.strict_docs || other.strict_docs {
                 for (old, new) in shape.iter().zip(current) {
                     if old.syntax == new.syntax
@@ -251,3 +276,6 @@ fn record_names(names: &mut BTreeSet<String>, text: &str) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod reuse_tests;

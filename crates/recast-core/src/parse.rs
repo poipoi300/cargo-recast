@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -20,9 +21,10 @@ struct Builder<'a> {
     host: bool,
     files: &'a Sources,
     modules: Sources,
-    slots: Vec<Slot>,
-    shape: BTreeMap<PathBuf, Vec<Definition>>,
+    slots: Vec<Option<Box<Slot>>>,
+    shape: BTreeMap<PathBuf, Arc<Vec<Definition>>>,
     base: Option<&'a Index>,
+    active: Option<&'a Index>,
     declared: BTreeSet<String>,
     extra: BTreeMap<String, String>,
     documented_extras: BTreeSet<String>,
@@ -38,10 +40,12 @@ pub(super) fn parse(
     files: &Sources,
     host: bool,
     base: Option<&Index>,
+    active: Option<&Index>,
 ) -> Result<Program> {
     let mut builder = Builder {
         host,
         base,
+        active,
         declared: BTreeSet::new(),
         extra: BTreeMap::new(),
         documented_extras: BTreeSet::new(),
@@ -78,20 +82,38 @@ pub(super) fn parse(
     };
     for (path, text) in files {
         builder.shape.entry(path.clone()).or_insert_with(|| {
-            vec![Definition {
+            Arc::new(vec![Definition {
                 line: 1,
                 label: "A build input or another target".into(),
                 syntax: text.clone(),
                 documented: vec![],
-            }]
+            }])
         });
     }
+    let (functions, bodies) = builder
+        .slots
+        .iter()
+        .enumerate()
+        .map(|(i, slot)| {
+            if let Some(slot) = slot {
+                (slot.name.clone(), slot.normal.clone())
+            } else {
+                let base = base.expect("only a host slot can be reused");
+                (base.functions[i].clone(), base.bodies[i].clone())
+            }
+        })
+        .unzip();
     Ok(Program {
         host: code,
         modules: builder.modules,
         index: crate::Index {
-            functions: builder.slots.iter().map(|s| s.name.clone()).collect(),
-            bodies: builder.slots.iter().map(|s| s.normal.clone()).collect(),
+            functions,
+            bodies,
+            regions: if host {
+                crate::reuse::regions(&root, files)
+            } else {
+                BTreeMap::new()
+            },
             shape: builder.shape,
             declared: builder.declared,
             extra: builder.extra,
@@ -109,6 +131,25 @@ pub(super) fn parse(
 }
 
 impl Builder<'_> {
+    fn reuse_module(&mut self, source: &Path, path: &[Ident]) -> bool {
+        let (Some(base), Some(active)) = (self.base, self.active) else {
+            return false;
+        };
+        let Some(region) = base.regions.get(source) else {
+            return false;
+        };
+        if !region.reusable(self.slots.len(), base, active, self.files) {
+            return false;
+        }
+        self.slots.resize_with(region.slots.end, || None);
+        for file in &region.files {
+            self.shape
+                .insert(file.clone(), Arc::clone(&base.shape[file]));
+        }
+        self.access.inherit(&mut self.imports, base, path);
+        true
+    }
+
     fn record_names(&mut self, text: &str) {
         if self.base.is_none() {
             crate::record_names(&mut self.resident_names, text);
@@ -131,7 +172,7 @@ impl Builder<'_> {
         let attrs = file.attrs.iter().filter(|a| !literal_doc(a));
         self.shape.insert(
             path.to_owned(),
-            vec![Definition {
+            Arc::new(vec![Definition {
                 line: 1,
                 label: "Crate or module attributes".into(),
                 syntax: quote!(#(#attrs)*).to_string(),
@@ -142,7 +183,7 @@ impl Builder<'_> {
                     .then(|| "the module".into())
                     .into_iter()
                     .collect(),
-            }],
+            }]),
         );
         Ok(file)
     }
@@ -218,7 +259,7 @@ impl Builder<'_> {
                     if ordinary(&f.attrs) && (!path.is_empty() || f.sig.ident != "main") =>
                 {
                     if self.register(&mut module, file, path, &f.sig, &mut f.block, None)? {
-                        self.slots.last_mut().unwrap().lints = scoped_lints(&f.attrs);
+                        self.last_slot().lints = scoped_lints(&f.attrs);
                         s.block.stmts.clear();
                     }
                 }
@@ -283,18 +324,28 @@ impl Builder<'_> {
                     } else if let Some(source) =
                         self.module_path(&subdir, conditional(&child.attrs))?
                     {
-                        let mut loaded = self.file(&source)?;
-                        let mut data =
-                            self.module(&mut loaded.items, &source, &subdir, &child_path, filter)?;
-                        filter_generated_lints(&mut loaded.attrs);
-                        lints.extend(scoped_lints(&loaded.attrs));
+                        let mut data = if self.reuse_module(&source, &child_path) {
+                            Module::default()
+                        } else {
+                            let mut loaded = self.file(&source)?;
+                            let data = self.module(
+                                &mut loaded.items,
+                                &source,
+                                &subdir,
+                                &child_path,
+                                filter,
+                            )?;
+                            filter_generated_lints(&mut loaded.attrs);
+                            lints.extend(scoped_lints(&loaded.attrs));
+                            if self.host {
+                                self.modules
+                                    .insert(source.clone(), loaded.to_token_stream().to_string());
+                            }
+                            data
+                        };
                         data.lints = lints;
                         data.macro_use = macro_use;
-                        data.file = Some(source.clone());
-                        if self.host {
-                            self.modules
-                                .insert(source, loaded.to_token_stream().to_string());
-                        }
+                        data.file = Some(source);
                         loaded_modules.insert(stem, module.members.len());
                         module.members.push(Member::Child(name, data));
                     }
@@ -352,12 +403,14 @@ impl Builder<'_> {
                 }
                 _ => {}
             }
-            self.shape.get_mut(file).unwrap().push(Definition {
-                line: item.span().start().line,
-                label: label(&shape),
-                syntax: shape.to_token_stream().to_string(),
-                documented,
-            });
+            Arc::get_mut(self.shape.get_mut(file).unwrap())
+                .expect("local definitions")
+                .push(Definition {
+                    line: item.span().start().line,
+                    label: label(&shape),
+                    syntax: shape.to_token_stream().to_string(),
+                    documented,
+                });
             if self.host || glob {
                 visibility::expose(item, &mut hidden);
             }
@@ -476,7 +529,7 @@ impl Builder<'_> {
                     self.declared.insert(key);
                 }
                 if self.register(module, file, path, &f.sig, &mut f.block, Some(owner))? {
-                    let slot = self.slots.last_mut().unwrap();
+                    let slot = self.last_slot();
                     slot.lints = lints;
                     if let Some((interface, _)) = &imp.trait_ {
                         let method = &f.sig.ident;
@@ -557,8 +610,15 @@ impl Builder<'_> {
             block.stmts.insert(0, generate::dispatch(path, &slot));
         }
         module.members.push(Member::Function(index));
-        self.slots.push(slot);
+        self.slots.push(Some(Box::new(slot)));
         Ok(true)
+    }
+
+    fn last_slot(&mut self) -> &mut Slot {
+        self.slots
+            .last_mut()
+            .and_then(Option::as_deref_mut)
+            .expect("registered slot")
     }
 }
 
