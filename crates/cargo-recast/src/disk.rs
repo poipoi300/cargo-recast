@@ -55,6 +55,7 @@ impl Session {
             .open(base.join("live"))?;
         lock.try_lock()
             .context("a Recast session already owns this project. Try cargo recast status")?;
+        let lock = Exclusive(lock);
         let pointer = base.join("current");
         let old: String = if pointer.is_file() {
             read(&pointer)?
@@ -76,21 +77,30 @@ impl Session {
         }
         let dir = scratch.tempdir_in(base)?;
         write(&pointer, &dir.path().file_name().unwrap().to_string_lossy())?;
-        Ok(Self {
-            dir,
-            _lock: Exclusive(lock),
-        })
+        Ok(Self { dir, _lock: lock })
     }
 
     pub fn active(base: &Path) -> Result<PathBuf> {
         let lock = File::open(base.join("live"))
             .context("no session. Start cargo recast in the main checkout")?;
-        match lock.try_lock_shared() {
-            Err(std::fs::TryLockError::WouldBlock) => {}
-            Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
-            Ok(()) => anyhow::bail!("session stopped. Start cargo recast in the main checkout"),
-        }
+        ensure!(
+            owner_running(lock)?,
+            "session stopped. Start cargo recast in the main checkout"
+        );
         owned(base, &read::<String>(&base.join("current"))?)
+    }
+}
+
+fn owner_running(lock: File) -> std::io::Result<bool> {
+    match lock.try_lock_shared() {
+        Err(std::fs::TryLockError::WouldBlock) => Ok(true),
+        Err(std::fs::TryLockError::Error(e)) => Err(e),
+        Ok(()) => {
+            // Closing our handle alone can leave the probe locked until a
+            // concurrently spawned child execs. A new owner may start now.
+            lock.unlock()?;
+            Ok(false)
+        }
     }
 }
 
@@ -132,6 +142,19 @@ mod tests {
         for invalid in ["", "foo", "session-../xyz", "session-thing\\other"] {
             assert!(owned(base, invalid).is_err());
         }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn probing_a_stopped_session_releases_inherited_descriptors() {
+        let temp = TempDir::new().unwrap();
+        let probe = File::create_new(temp.path().join("live")).unwrap();
+        // A child spawned on another thread can keep a copy until exec.
+        let inherited = probe.try_clone().unwrap();
+        assert!(!owner_running(probe).unwrap());
+        let session = Session::create(temp.path()).unwrap();
+        drop(inherited);
+        assert_eq!(Session::active(temp.path()).unwrap(), session.dir.path());
     }
 
     #[test]
