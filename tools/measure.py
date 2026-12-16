@@ -7,6 +7,7 @@ A wrong label, skipped build, failed command or changed live PID fails the run.
 """
 
 import argparse
+import hashlib
 import json
 import os
 import platform
@@ -26,7 +27,11 @@ TICKS = os.sysconf("SC_CLK_TCK")
 CARGO = ["cargo", "run", "--offline", "--locked", "--quiet", "--", "--once"]
 
 
-def fixture(path, rules):
+def binary_id(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def fixture(path, rules, same_file=False):
     shutil.copytree(EXAMPLE / "src", path / "src")
     shutil.copy(EXAMPLE / "Cargo.lock", path)
     text = (EXAMPLE / "Cargo.toml").read_text()
@@ -41,12 +46,18 @@ def fixture(path, rules):
     items.append("pub fn calculate(x:u64)->u64 { let mut y=x;")
     items.extend(f"y=rule{i}(y);" for i in range(rules))
     items.append("y }")
-    (path / "src/rules.rs").write_text("\n".join(items))
+    module = "view" if same_file else "rules"
+    with (path / "src" / f"{module}.rs").open("a") as target:
+        if same_file:
+            target.write("\n")
+        target.write("\n".join(items))
     main = path / "src/main.rs"
-    text = main.read_text().replace("mod view;", "mod view;\nmod rules;")
+    text = main.read_text()
+    if not same_file:
+        text = text.replace("mod view;", "mod view;\nmod rules;")
     text = text.replace(
         "let session =",
-        "std::hint::black_box(rules::calculate(17));\n    let session =",
+        f"std::hint::black_box({module}::calculate(17));\n    let session =",
     )
     main.write_text(text)
 
@@ -106,10 +117,10 @@ def busy(activity, start, end):
     return round(100 * (last[2] - first[2]) / max(1, last[1] - first[1]), 1)
 
 
-def run(root, rules, count):
+def run(root, rules, count, same_file=False):
     live, normal = root / "live", root / "normal"
     for path in (live, normal):
-        fixture(path, rules)
+        fixture(path, rules, same_file)
     original = (live / "src/view.rs").read_text()
     baseline = execute(normal, CARGO).split("  pid=")[0]
     samples = []
@@ -226,6 +237,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--count", type=int, default=16)
     parser.add_argument("--rules", type=int, nargs="+", default=[0, 800])
+    parser.add_argument(
+        "--same-file",
+        action="store_true",
+        help="Put all generated functions in the file being edited",
+    )
     args = parser.parse_args()
     assert 1 <= args.count <= 500
     os.environ.pop("CARGO_TARGET_DIR", None)
@@ -235,18 +251,20 @@ def main():
     stop = threading.Event()
     activity = []
     worker = threading.Thread(target=observe, args=(stop, activity))
-    worker.start()
     result = {
         "rustc": execute(ROOT, ["rustc", "--version"]),
+        "binary_sha256": binary_id(TOOL),
+        "same_file": args.same_file,
         "platform": platform.platform(),
         "tick_ms": 1000 / TICKS,
         "logical_cpus": os.cpu_count(),
         "cases": [],
     }
+    worker.start()
     try:
         for rules in args.rules:
             with tempfile.TemporaryDirectory() as tmp:
-                samples = run(Path(tmp), rules, args.count)
+                samples = run(Path(tmp), rules, args.count, args.same_file)
                 for row in samples:
                     row["host_busy_pct"] = busy(
                         activity, row.pop("start"), row.pop("end")
