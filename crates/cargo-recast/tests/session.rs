@@ -11,6 +11,11 @@ use std::{
 };
 use tempfile::TempDir;
 
+#[path = "session/additions.rs"]
+mod additions;
+#[path = "session/traits.rs"]
+mod traits;
+
 const CLI: &str = env!("CARGO_BIN_EXE_cargo-recast");
 const MAIN: &str = include_str!("../../../examples/dashboard/src/main.rs");
 const VIEW: &str = include_str!("../../../examples/dashboard/src/view.rs");
@@ -346,6 +351,292 @@ fn merges_leave_local_files_and_preview_state_isolated() {
     assert_eq!(json(&agent, "check")["status"], "conflict");
     assert_eq!(json(&main, "status")["pid"], active["pid"]);
     assert!(original.contains("Sound"));
+}
+
+#[test]
+fn grouped_local_imports_can_add_a_helper_without_shadowing_the_host() {
+    let temp = project(false);
+    let root = temp.path().join("main");
+    let main = root.join("src/main.rs");
+    fs::write(
+        &main,
+        format!("{MAIN}\nmod labels {{ pub fn existing()->&'static str {{ \"Warm\" }} }}"),
+    )
+    .unwrap();
+    let live = Live::start(&root, false);
+    let initial = live.frame();
+    let grouped = VIEW
+        .replace(
+            "use crate::World;",
+            "use crate::{labels::existing as panel_title, World};",
+        )
+        .replace("\"Sound\"", "panel_title()");
+    live.save(&grouped);
+    let first = live.result(|r| r["loaded"] == 1 || r["error"].is_string());
+    assert_eq!(first["status"], "updated", "{first}");
+    assert_eq!(live.frame(), initial.replace("Sound", "Warm"));
+    fs::write(
+        &main,
+        format!(
+            "{}\npub fn custom_title()->&'static str {{ \"Custom\" }}",
+            fs::read_to_string(&main).unwrap()
+        ),
+    )
+    .unwrap();
+    live.result(|r| r["loaded"] == 2);
+    live.save(&grouped.replace(
+        "labels::existing as panel_title",
+        "custom_title as panel_title",
+    ));
+    let second = live.result(|r| r["loaded"] == 3 || r["error"].is_string());
+    assert_eq!(second["status"], "updated", "{second}");
+    assert_eq!(live.frame(), initial.replace("Sound", "Custom"));
+    live.save(&VIEW.replace(
+        "use crate::World;",
+        "use crate::custom_title as title;\nuse crate::World;",
+    ));
+    let collision = live.result(|r| r["error"].is_string() || r["loaded"] == 4);
+    assert_eq!(collision["status"], "rebuild_required", "{collision}");
+    assert!(collision["error"].as_str().unwrap().contains("title"));
+    assert!(collision["suggestion"].as_str().unwrap().contains("inside"));
+    live.save(&VIEW.replace("use crate::World;", "use crate::World as State;"));
+    let removed = live.result(|r| r["attempted"] != collision["attempted"]);
+    assert_eq!(removed["status"], "rebuild_required", "{removed}");
+    live.save(VIEW);
+    live.result(|r| r["loaded"] == 4);
+    assert_eq!(live.frame(), initial);
+}
+
+#[test]
+fn documented_public_methods_keep_working_with_missing_docs_denied() {
+    let temp = project(false);
+    let root = temp.path().join("main");
+    let before = r#"#![deny(missing_docs)]
+//! A documented screen.
+/// Title renderer.
+pub struct Caption;
+/// Paint the current title.
+pub fn draw(_world: &mut crate::World) -> String { "Original".into() }"#;
+    fs::write(root.join("src/view.rs"), before).unwrap();
+    let live = Live::start(&root, false);
+    assert_eq!(live.frame(), "Original");
+    live.save(&format!("{}\nimpl Caption {{\n/// New title.\npub fn title_text(&self) -> String {{ \"Updated\".into() }}\n}}", before.replace("\"Original\".into()", "Caption.title_text()")));
+    let result = live.result(|r| r["error"].is_string() || r["loaded"] == 1);
+    assert_eq!(result["status"], "updated", "{result}");
+    assert_eq!(live.frame(), "Updated");
+}
+
+#[test]
+fn extension_names_respect_included_items_and_opaque_generated_code() {
+    for include in [
+        "include!(\"helper.rs\");",
+        "include!(concat!(\"helper\",\".rs\"));",
+    ] {
+        let temp = project(false);
+        let root = temp.path().join("main");
+        let before = format!("{include}\nstruct Caption;\n{VIEW}");
+        fs::write(root.join("src/view.rs"), &before).unwrap();
+        fs::write(
+            root.join("src/helper.rs"),
+            "impl Caption { pub fn prior_label(&self) -> &'static str { \"Hidden\" } }",
+        )
+        .unwrap();
+        let live = Live::start(&root, false);
+        assert!(live.frame().contains("Sound"));
+        let edit = before.replace("\"Sound\"", "Caption.prior_label()");
+        live.save(&format!(
+            "{edit}\nimpl Caption {{ pub fn prior_label(&self) -> &'static str {{ \"Changed\" }} }}"
+        ));
+        let report = live.result(|r| r["error"].is_string() || r["loaded"] == 1);
+        assert_eq!(report["status"], "rebuild_required", "{report}");
+        assert!(
+            report["error"].as_str().unwrap().contains("prior_label"),
+            "{report}"
+        );
+        assert!(
+            report["suggestion"]
+                .as_str()
+                .unwrap()
+                .contains("free helper")
+        );
+        live.save(&before.replace("Sound", "Recovered"));
+        assert!(live.frame().contains("Recovered"));
+    }
+}
+
+#[test]
+fn added_methods_obey_sibling_visibility_lints_and_shadow_checks() {
+    let temp = project(false);
+    let root = temp.path().join("main");
+    let main = format!(
+        "mod model;\n{}",
+        MAIN.lines().skip(1).collect::<Vec<_>>().join("\n")
+    );
+    fs::write(root.join("src/main.rs"), &main).unwrap();
+    let model = root.join("src/model.rs");
+    let initial = r#"#![forbid(unsafe_code)]
+        pub struct Model;
+        pub trait InUse { fn existing_label(&self) -> &'static str; }
+        impl InUse for Model { fn existing_label(&self) -> &'static str { "Original" } }
+        pub fn label() -> &'static str { Model.existing_label() }"#;
+    fs::write(&model, initial).unwrap();
+    let view = VIEW.replace("\"Sound\"", "crate::model::label()");
+    fs::write(root.join("src/view.rs"), &view).unwrap();
+    let live = Live::start(&root, false);
+    let frame = live.frame();
+    assert!(frame.contains("Original"));
+    let method =
+        "\nimpl Model { pub(super) fn fresh_caption(&self) -> &'static str { \"Updated\" } }";
+    fs::write(
+        &model,
+        format!(
+            "{initial}{}",
+            method.replace("fresh_caption", "existing_label")
+        ),
+    )
+    .unwrap();
+    let frozen = live.result(|r| r["status"] != "running");
+    assert_eq!(frozen["status"], "rebuild_required", "{frozen}");
+    assert!(
+        frozen["error"].as_str().unwrap().contains("existing_label"),
+        "{frozen}"
+    );
+    assert!(
+        frozen["suggestion"]
+            .as_str()
+            .unwrap()
+            .contains("free helper")
+    );
+    fs::write(&model, format!("{initial}{method}")).unwrap();
+    live.result(|r| r["loaded"] == 1);
+    live.save(&view.replace(
+        "crate::model::label()",
+        "crate::model::Model.fresh_caption()",
+    ));
+    let good = live.result(|r| r["loaded"] == 2 || r["error"].is_string());
+    assert_eq!(good["status"], "updated", "{good}");
+    assert_eq!(live.frame(), frame.replace("Original", "Updated"));
+    fs::write(
+        &model,
+        format!("{initial}{}", method.replace("pub(super) ", "")),
+    )
+    .unwrap();
+    let private = live.result(|r| r["error"].is_string() || r["loaded"] == 3);
+    assert_eq!(private["status"], "rejected", "{private}");
+    fs::write(
+        &model,
+        format!(
+            "{initial}{}",
+            method.replace("\"Updated\"", "unsafe { \"No\" }")
+        ),
+    )
+    .unwrap();
+    let lint = live.result(|r| r["attempted"] != private["attempted"]);
+    assert_eq!(lint["status"], "rejected", "{lint}");
+    assert!(lint["error"].as_str().unwrap().contains("unsafe"));
+    assert_eq!(lint["running"], good["running"]);
+}
+
+#[test]
+fn new_world_methods_follow_callers_across_modules_and_revert_together() {
+    let temp = project(true);
+    let root = temp.path().join("main");
+    let agent = temp.path().join("agent");
+    git(&root, &["worktree", "add", "-q", "-b", "trial", "../agent"]);
+    let mut live = Live::start(&root, true);
+    let original = live.frame();
+    live.input("walk 2");
+    let walked = live.frame();
+    assert_eq!(walked, original.replace("x=40", "x=42"));
+    let main = MAIN.replace(
+        "impl World {",
+        r#"impl World {
+    /// A field first read after startup.
+    fn new_gain(&mut self) -> &mut u8 {
+        self.fields.with("volume", || 2_u8)
+    }"#,
+    );
+    let main = format!(
+        "{main}\nimpl World {{ pub(crate) fn plus_gain(&mut self) -> u8 {{ *self.new_gain() + 3 }} }}"
+    );
+    let view = VIEW.replace(
+        "*world.fields.with(\"volume\", || 50_u8)",
+        "world.plus_gain()",
+    );
+    fs::write(agent.join("src/main.rs"), &main).unwrap();
+    fs::write(agent.join("src/view.rs"), &view).unwrap();
+    let check = json(&agent, "check");
+    assert_eq!(check["status"], "checked", "{check}");
+    assert_eq!(check["changed"], 3);
+    let trial = output(cli(
+        &agent,
+        &["preview", "--from-live", "--timeout-ms", "5000"],
+    ));
+    assert!(
+        trial.contains("x=42") && trial.contains("volume=53"),
+        "{trial}"
+    );
+    assert_eq!(json(&root, "status")["loaded"], 0);
+    git(&agent, &["commit", "-qam", "Show extra volume"]);
+    git(&root, &["merge", "--ff-only", "trial"]);
+    live.result(|r| r["loaded"] == 1);
+    assert_eq!(live.frame(), walked.replace("volume=50", "volume=53"));
+    fs::write(root.join("src/main.rs"), main.replace("+ 3", "+ 4")).unwrap();
+    git(&root, &["commit", "-qam", "Adjust the method only"]);
+    live.result(|r| r["loaded"] == 2);
+    assert_eq!(live.frame(), walked.replace("volume=50", "volume=54"));
+    fs::write(root.join("src/main.rs"), MAIN).unwrap();
+    git(&root, &["commit", "-qam", "Leave a dangling call"]);
+    let failed = live.result(|r| r["error"].is_string());
+    assert_eq!(failed["status"], "rejected", "{failed}");
+    assert!(failed["error"].as_str().unwrap().contains("plus_gain"));
+    live.input("volume 55");
+    assert_eq!(live.frame(), walked.replace("volume=50", "volume=59"));
+    live.save(VIEW);
+    git(&root, &["commit", "-qam", "Finish reverting"]);
+    live.result(|r| r["loaded"] == 3);
+    assert_eq!(live.frame(), walked.replace("volume=50", "volume=55"));
+}
+
+#[test]
+fn documentation_and_generic_helpers_do_not_force_a_relaunch() {
+    let temp = project(false);
+    let root = temp.path().join("main");
+    let live = Live::start(&root, false);
+    let initial = live.frame();
+    let main = MAIN
+        .replace("A tiny game loop", "A small game loop")
+        .replace("mod view;", "/// Our display.\nmod view;")
+        .replace("impl World {", "/// Commands.\nimpl World {")
+        .replace("fn apply(", "/// Handle one command.\n    fn apply(");
+    fs::write(root.join("src/main.rs"), main).unwrap();
+    let docs = live.result(|r| r["status"] != "running");
+    assert_eq!(docs["status"], "unchanged", "{docs}");
+    let helper = format!(
+        "//! Appearance.\n{}\n/// Caption.\nfn caption<T>(f: impl Fn() -> T) -> T {{ f() }}",
+        VIEW.replace("fn title()", "/// Window title.\nfn title()")
+            .replace("\"Sound\"", "caption(|| \"Studio\")")
+    );
+    live.save(&helper);
+    let active = live.result(|r| r["running"] != docs["running"] || r["error"].is_string());
+    assert_eq!(active["status"], "updated", "{active}");
+    assert_eq!(active["changed"], 2);
+    assert_eq!(live.frame(), initial.replace("Sound", "Studio"));
+    let changed = helper
+        .replace("Caption.", "New caption.")
+        .replace("Appearance.", "Display.");
+    live.save(&changed);
+    let docs = live.result(|r| r["running"] != active["running"] || r["error"].is_string());
+    assert_eq!(docs["status"], "unchanged", "{docs}");
+    assert_eq!(docs["loaded"], 1);
+    live.save(&changed.replace(
+        "caption<T>(f: impl Fn() -> T) -> T { f() }",
+        "caption(_f: impl Fn() -> &'static str) -> &'static str { \"Garden\" }",
+    ));
+    let report = live.result(|r| r["loaded"] == 2 || r["error"].is_string());
+    assert_eq!(report["pid"], active["pid"]);
+    assert_eq!(report["status"], "updated", "{report}");
+    assert_eq!(live.frame(), initial.replace("Sound", "Garden"));
 }
 
 #[test]
