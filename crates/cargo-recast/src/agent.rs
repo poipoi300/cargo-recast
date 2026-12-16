@@ -1,5 +1,4 @@
 use anyhow::{Context, Result, ensure};
-use recast_core::Program;
 use std::{
     fs,
     io::Write,
@@ -38,10 +37,10 @@ pub fn check(project: &Project, dir: &Path, format: &Output) -> Result<bool> {
     let mut attempt = || {
         let next = project.overlay(&setup.target, &accepted)?;
         report.attempted.clone_from(&next.id);
-        let mut base = Program::candidate(&setup.target.entry, &setup.baseline.files)?;
-        setup.reserve_inputs(&mut base.index);
-        let previous = base.index.candidate(&setup.target.entry, &accepted.files)?;
-        let (patch, _) = setup.diff(&base.index, &previous.index, &next)?;
+        let previous = (accepted.id != setup.baseline_id)
+            .then(|| setup.candidate(&setup.index, &accepted).map(|p| p.index))
+            .transpose()?;
+        let (patch, _) = setup.diff(previous.as_ref().unwrap_or(&setup.index), &next)?;
         report.record(&patch);
         if !patch.changed.is_empty() {
             let scratch = tempfile::tempdir_in(dir)?;
@@ -62,11 +61,9 @@ pub fn check(project: &Project, dir: &Path, format: &Output) -> Result<bool> {
 pub fn preview(project: &Project, dir: &Path, args: &Preview) -> Result<bool> {
     let (setup, accepted, _) = watch::accepted(dir)?;
     let next = project.overlay(&setup.target, &accepted)?;
-    let mut base = Program::candidate(&setup.target.entry, &setup.baseline.files)?;
-    setup.reserve_inputs(&mut base.index);
     // A new child starts at the host's original table. Reproduce exactly
     // the chosen revision, regardless of updates arriving during this run.
-    let (patch, _) = setup.diff(&base.index, &base.index, &next)?;
+    let (patch, _) = setup.diff(&setup.index, &next)?;
     let scratch = tempfile::Builder::new()
         .prefix("preview-")
         .tempdir_in(dir.join("requests"))?;

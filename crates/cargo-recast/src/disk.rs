@@ -4,6 +4,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
     fs::{self, File},
+    io::{BufWriter, Write},
     path::{Path, PathBuf},
 };
 use tempfile::{NamedTempFile, TempDir};
@@ -16,7 +17,11 @@ pub fn read<T: DeserializeOwned>(path: &Path) -> Result<T> {
 
 pub fn write(path: &Path, data: &impl Serialize) -> Result<()> {
     let mut staged = NamedTempFile::new_in(path.parent().context("no session directory")?)?;
-    serde_json::to_writer(staged.as_file_mut(), data)?;
+    {
+        let mut writer = BufWriter::new(staged.as_file_mut());
+        serde_json::to_writer(&mut writer, data)?;
+        writer.flush()?;
+    }
     staged.persist(path)?;
     Ok(())
 }

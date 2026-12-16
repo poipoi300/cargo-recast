@@ -27,40 +27,76 @@ use crate::{
 pub struct Setup {
     pub plan: Plan,
     pub target: Target,
-    pub baseline: Snapshot,
+    pub baseline_id: String,
+    pub index: Index,
+}
+
+fn with_parser<T: Send>(f: impl FnOnce() -> Result<T> + Send) -> Result<T> {
+    // proc_macro2 keeps source maps in thread-local storage. A short-lived
+    // thread releases every span from startup, edits and rejected inputs.
+    thread::scope(|scope| {
+        thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn_scoped(scope, f)?
+            .join()
+            .map_err(|_| anyhow::anyhow!("source parser failed"))?
+    })
 }
 
 impl Setup {
-    pub fn reserve_inputs(&self, index: &mut Index) {
-        index.reserve_inputs(
-            &self.baseline.files,
-            &self.plan.resources,
-            self.plan.incomplete_inputs,
-        );
+    fn prepare(project: &Project, options: &Launch, dir: &Path) -> Result<(Self, Events)> {
+        let mut plan = Plan::prepare(options, dir, &project.root)?;
+        let target = project.target(&plan, options.follow.clone())?;
+        let baseline = project.initial(&target)?;
+        project.freeze(&baseline, dir)?;
+        let events = Events::new(project, &target)?;
+        let path = dir.join("setup.json");
+        // Keep the startup syntax tree and its allocations on a temporary
+        // thread. Returning its index directly can pin the parser's heap.
+        // The watcher opens the same compact snapshot used by agents.
+        with_parser(|| {
+            let mut model = Program::parse(&target.entry, &baseline.files)?;
+            plan.entry = target.entry.clone();
+            plan.incomplete_inputs |= !plan.resources.is_subset(&target.paths);
+            plan.resources.retain(|path| {
+                target.paths.contains(path)
+                    && *path != target.entry
+                    && !model.modules.contains_key(path)
+            });
+            model
+                .index
+                .reserve_inputs(&baseline.files, &plan.resources, plan.incomplete_inputs);
+            plan.compile_host(dir, &model)?;
+            disk::write(&dir.join("accepted.json"), &baseline)?;
+            let setup = Self {
+                plan,
+                target,
+                baseline_id: baseline.id,
+                index: model.index,
+            };
+            disk::write(&path, &setup)
+        })?;
+        Ok((disk::read(&path)?, events))
     }
 
-    pub fn diff(&self, base: &Index, active: &Index, next: &Snapshot) -> Result<(Revision, Index)> {
-        // proc_macro2 keeps source maps in thread-local storage. A parser
-        // thread per batch releases every span, including rejected inputs.
-        thread::scope(|scope| {
-            let handle = thread::Builder::new()
-                .stack_size(8 * 1024 * 1024)
-                .spawn_scoped(scope, || {
-                    let mut candidate = base.candidate(&self.target.entry, &next.files)?;
-                    if self.plan.forbid_unsafe {
-                        candidate.forbid_unsafe_code();
-                    }
-                    if self.plan.arguments.windows(2).any(|pair| {
-                        matches!(pair[0].as_str(), "--forbid" | "--deny" | "-D" | "-F")
-                            && matches!(pair[1].as_str(), "missing_docs" | "missing-docs")
-                    }) {
-                        candidate.require_docs();
-                    }
-                    Ok((base.changes(active, &candidate)?, candidate.index))
-                })?;
-            handle
-                .join()
-                .map_err(|_| anyhow::anyhow!("source parser failed"))?
+    pub fn candidate(&self, active: &Index, next: &Snapshot) -> Result<Program> {
+        self.index
+            .candidate_reusing(&self.target.entry, active, &next.files)
+    }
+
+    pub fn diff(&self, active: &Index, next: &Snapshot) -> Result<(Revision, Index)> {
+        with_parser(|| {
+            let mut candidate = self.candidate(active, next)?;
+            if self.plan.forbid_unsafe {
+                candidate.forbid_unsafe_code();
+            }
+            if self.plan.arguments.windows(2).any(|pair| {
+                matches!(pair[0].as_str(), "--forbid" | "--deny" | "-D" | "-F")
+                    && matches!(pair[1].as_str(), "missing_docs" | "missing-docs")
+            }) {
+                candidate.require_docs();
+            }
+            Ok((self.index.changes(active, &candidate)?, candidate.index))
         })
     }
 
@@ -86,33 +122,15 @@ pub fn run(project: Project, options: Launch) -> Result<bool> {
     let cancel = Arc::new(AtomicBool::new(false));
     let flag = cancel.clone();
     ctrlc::set_handler(move || flag.store(true, Ordering::Release))?;
-    let plan = Plan::prepare(&options, dir, &project.root)?;
-    let target = project.target(&plan, options.follow.clone())?;
-    let baseline = project.initial(&target)?;
-    project.freeze(&baseline, dir)?;
-    let mut setup = Setup {
-        plan,
-        target,
-        baseline,
-    };
-    let mut events = Events::new(&project, &setup.target)?;
-    let mut model = Program::parse(&setup.target.entry, &setup.baseline.files)?;
-    setup.plan.entry = setup.target.entry.clone();
-    setup.plan.incomplete_inputs |= !setup.plan.resources.is_subset(&setup.target.paths);
-    setup.plan.resources.retain(|path| {
-        setup.target.paths.contains(path)
-            && *path != setup.target.entry
-            && !model.modules.contains_key(path)
-    });
-    setup.reserve_inputs(&mut model.index);
-    setup.plan.compile_host(dir, &model)?;
-    let base = model.index;
+    let (setup, mut events) = Setup::prepare(&project, &options, dir)?;
     let mut active = None;
-    disk::write(&dir.join("setup.json"), &setup)?;
-    disk::write(&dir.join("accepted.json"), &setup.baseline)?;
     fs::create_dir(dir.join("requests"))?;
     let mut app = App::start(&setup.plan, dir, &options.args, None)?;
-    let mut report = Report::ready(&setup.baseline.id, app.child.id(), base.functions.len());
+    let mut report = Report::ready(
+        &setup.baseline_id,
+        app.child.id(),
+        setup.index.functions.len(),
+    );
     report.publish(dir)?;
     let mut last = report.running.clone();
     let mut first = true;
@@ -153,7 +171,7 @@ pub fn run(project: Project, options: Launch) -> Result<bool> {
         last.clone_from(&next.id);
         report.begin(&last);
         let mut change = || -> Result<Option<Index>> {
-            let (patch, index) = setup.diff(&base, active.as_ref().unwrap_or(&base), &next)?;
+            let (patch, index) = setup.diff(active.as_ref().unwrap_or(&setup.index), &next)?;
             report.record(&patch);
             if patch.changed.is_empty() {
                 return Ok(Some(index));

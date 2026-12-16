@@ -1781,3 +1781,77 @@ fn file_and_module_names_are_stable_across_edits() {
         "Same",
     );
 }
+
+#[test]
+fn nested_edits_checks_and_reverts_keep_the_same_slots_across_processes() {
+    let temp = project(true);
+    let root = temp.path().join("main");
+    fs::write(
+        root.join("src/main.rs"),
+        MAIN.replace("mod view;", "mod rules; mod view;"),
+    )
+    .unwrap();
+    fs::create_dir(root.join("src/rules")).unwrap();
+    let rule = root.join("src/rules/volume.rs");
+    let original = "pub fn label() -> &'static str { \"Sound\" }";
+    fs::write(&rule, original).unwrap();
+    fs::write(
+        root.join("src/rules.rs"),
+        "mod volume; pub fn title() -> &'static str { volume::label() }",
+    )
+    .unwrap();
+    let view = VIEW.replace("\"Sound\"", "crate::rules::title()");
+    fs::write(root.join("src/view.rs"), &view).unwrap();
+    git(&root, &["add", "src"]);
+    git(&root, &["commit", "-qm", "Nested rules"]);
+    let mut live = Live::start(&root, true);
+    let first = live.frame();
+    live.input("walk 4");
+    let moved = live.frame();
+    assert_eq!(moved, first.replace("x=40", "x=44"));
+    live.save(&view.replace("  page=", "  screen="));
+    git(
+        &root,
+        &["commit", "-qam", "Edit the sibling after the nested rules"],
+    );
+    let renamed = moved.replace("  page=", "  screen=");
+    assert_eq!(live.frame(), renamed);
+    live.result(|r| r["loaded"] == 1);
+    fs::write(&rule, original.replace("Sound", "Mixer")).unwrap();
+    let check = json(&root, "check");
+    assert_eq!(check["status"], "checked", "{check}");
+    assert_eq!(check["functions"][0], "rules::volume::label");
+    assert_eq!(check["changed"], 1);
+    let preview = output(cli(
+        &root,
+        &[
+            "preview",
+            "--from-live",
+            "--timeout-ms",
+            "5000",
+            "--",
+            "walk 1",
+        ],
+    ));
+    assert_eq!(
+        preview.split("  pid=").next(),
+        renamed
+            .replace("Sound", "Mixer")
+            .replace("x=44", "x=45")
+            .split("  pid=")
+            .next()
+    );
+    assert_eq!(json(&root, "status")["loaded"], 1);
+    git(&root, &["commit", "-qam", "Change the nested rule"]);
+    assert_eq!(live.frame(), renamed.replace("Sound", "Mixer"));
+    live.result(|r| r["loaded"] == 2);
+    fs::write(&rule, original).unwrap();
+    git(&root, &["commit", "-qam", "Revert only the nested rule"]);
+    assert_eq!(live.frame(), renamed);
+    live.result(|r| r["loaded"] == 3);
+    live.save(&view);
+    git(&root, &["commit", "-qam", "Revert the sibling too"]);
+    assert_eq!(live.frame(), moved);
+    let final_report = live.result(|r| r["loaded"] == 4);
+    assert_eq!(final_report["pid"], check["pid"]);
+}

@@ -180,10 +180,16 @@ can still use fresh previews.
 - The first launch runs Cargo for dependency resolution and to capture the
   selected compiler, features and libraries. It type-checks the original
   binary to discover the files used by rustc. Recast builds a private host
-  from the selected binary's module graph. Edits parse the source snapshot
-  and compile a small dynamic library with that exact compiler. Unchanged
-  submodules can be referenced directly from the host. The tool
-  never silently falls back to a full binary rebuild.
+  and indexes its modules once per session. The watcher, checks and previews
+  share that index. They read the source snapshot and skip parsing entire
+  module trees that still match the host and need no replacement code.
+  They compile changed bodies together in a small dynamic library with the
+  original compiler. Recast never silently falls back to a full build.
+- Put unrelated functionality in separate module files. A large edited
+  file still needs parsing. So do previously edited modules with live
+  overrides, modules that export lexical macros with `#[macro_use]`, and
+  modules with restricted re-exports. Reverts must clear the right slots
+  even if the original file contents have returned.
 - Recast rewrites source. Generated files and wider visibility can affect
   paths, macros and lints. It mirrors the binary's module paths, keeps its
   crate name and maps diagnostics inside edited bodies to the original
