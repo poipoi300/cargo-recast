@@ -61,7 +61,8 @@ impl Plan {
             None,
         )?;
         // Keep unsafe linkage attributes out of applications that forbid them.
-        let entry = r#"#[allow(unsafe_code)] #[unsafe(no_mangle)] pub extern "C" fn recast_start()->bool {
+        let entry = r#"#![doc(hidden)]
+        #[allow(unsafe_code)] #[unsafe(no_mangle)] pub extern "C" fn recast_start()->bool {
             ::std::panic::catch_unwind(::recast_resident::__recast_entry).unwrap_or(false)
         }"#;
         self.compile(dir, entry, None, "recast_boot", Some((&host, None)))?;
@@ -193,6 +194,14 @@ fn diagnostic(line: &str, patch: Option<&Revision>) -> Option<String> {
         let (file, number) = patch
             .and_then(|p| p.original(path, line))
             .unwrap_or((path, line));
+        if data["code"]["code"] == "E0034"
+            && let Some(name) = patch.and_then(|p| p.method_check(path, line))
+        {
+            return Some(format!(
+                "{}:{number}: rebuild required. The method name {name} conflicts with a trait already implemented by this type",
+                file.display()
+            ));
+        }
         output.push_str(&format!(
             "{}:{}:{}: ",
             file.display(),

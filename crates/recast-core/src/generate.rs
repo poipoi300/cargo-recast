@@ -1,6 +1,6 @@
 use crate::{
     Location, Revision,
-    model::{Member, Module, Slot, Source},
+    model::{ExtensionImport, Member, Module, Slot, Source},
 };
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
@@ -79,11 +79,18 @@ pub(crate) fn runtime() -> TokenStream {
     }
 }
 
-pub(crate) fn revision(root: &Module, baseline: &[String], edits: &[Option<&Slot>]) -> Revision {
+pub(crate) fn revision(
+    root: &Module,
+    baseline: &[String],
+    edits: &[Option<&Slot>],
+    extensions: &[ExtensionImport],
+) -> Revision {
     let mut result = Revision::default();
-    render(&mut result, root, baseline, edits, &[]);
+    result.code.push_str("#![doc = \"Recast revision\"]\n");
+    render(&mut result, root, baseline, edits, &[], extensions);
     result.code.push_str(
         r#"
+#[doc(hidden)]
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn recast_commit() {
@@ -101,10 +108,21 @@ fn needs_source(module: &Module, edits: &[Option<&Slot>]) -> bool {
         || module.macro_use
         || module.members.iter().any(|item| match item {
             Member::Use(_) => false,
-            Member::Helper(_) => true,
+            Member::Helper(..) | Member::Extension(_) => true,
             Member::Function(i) => edits[*i].is_some(),
             Member::Child(_, child) => needs_source(child, edits),
         })
+}
+
+fn declaration(sig: &syn::Signature) -> syn::Signature {
+    let mut declaration = sig.clone();
+    for arg in &mut declaration.inputs {
+        match arg {
+            syn::FnArg::Typed(a) => a.pat = syn::parse_quote!(_),
+            syn::FnArg::Receiver(r) => r.mutability = None,
+        }
+    }
+    declaration
 }
 
 fn render(
@@ -113,23 +131,78 @@ fn render(
     base: &[String],
     edits: &[Option<&Slot>],
     path: &[Ident],
+    extensions: &[ExtensionImport],
 ) {
     let scope = quote!(::recast_resident #( :: #path )*);
     output
         .code
         .push_str(&quote!(pub use #scope::*;).to_string());
     output.code.push_str(&module.exports.to_string());
+    for import in extensions {
+        let origin = &import.module;
+        if origin != path && path.starts_with(&origin[..import.visible_from]) {
+            let name = &import.id;
+            output
+                .code
+                .push_str(&quote!(use crate::#(#origin::)*#name as _;).to_string());
+        }
+    }
     let lints = module.lints.to_string();
     let mut update = TokenStream::new();
+    // A call through a receiver can silently prefer a by-value trait
+    // method to an extension taking &self. Check the unbound name first.
+    // Rustc knows the prelude, derives and actual trait implementations.
+    for member in &module.members {
+        if let Member::Extension(method) = member {
+            let owner = &method.owner;
+            let name = &method.method.ident;
+            output.code.push('\n');
+            let line = output.code.lines().count() + 1;
+            output.locations.push(Location {
+                first: line,
+                last: line,
+                path: method.body.file.clone(),
+                line: name.span().start().line,
+                method_check: Some(name.to_string()),
+            });
+            output
+                .code
+                .push_str(&quote!(const _: () = { let _ = #owner::#name; };).to_string());
+            output.code.push('\n');
+        }
+    }
     for member in &module.members {
         let idx = match member {
             Member::Use(tokens) => {
                 output.code.push_str(&tokens.to_string());
                 continue;
             }
-            Member::Helper(helper) => {
+            Member::Helper(attrs, helper) => {
                 output.code.push_str(&lints);
+                output.code.push_str(&attrs.to_string());
                 append_source(output, helper);
+                continue;
+            }
+            Member::Extension(helper) => {
+                let (name, sig, owner) = (&helper.id, &helper.method, &helper.owner);
+                let visibility = &helper.visibility;
+                let decl = declaration(sig);
+                let attrs = &helper.lints;
+                let decl_attrs = &helper.declaration_attrs;
+                let body_attrs = &helper.body_attrs;
+                let scope = &module.lints;
+                output.code.push_str(
+                    &quote!(
+                        #[doc = "Recast extension"]
+                        #scope #attrs #visibility trait #name { #decl_attrs #decl; }
+                        #scope #attrs impl #name for #owner
+                    )
+                    .to_string(),
+                );
+                output.code.push_str(" { ");
+                output.code.push_str(&quote!(#body_attrs #sig).to_string());
+                append_source(output, &helper.body);
+                output.code.push_str("}\n");
                 continue;
             }
             Member::Child(name, child) => {
@@ -137,20 +210,21 @@ fn render(
                     let mut nested = path.to_vec();
                     nested.push(name.clone());
                     output.code.push_str(&lints);
+                    output.code.push_str("#[doc = \"Recast module\"]");
                     if child.macro_use {
                         output.code.push_str("#[macro_use]");
                     }
                     if let Some(file) = &child.file {
                         output.code.push_str(&format!("pub mod {name};\n"));
                         let mut source = Revision::default();
-                        render(&mut source, child, base, edits, &nested);
+                        render(&mut source, child, base, edits, &nested, extensions);
                         output.modules.insert(file.clone(), source.code);
                         output.modules.append(&mut source.modules);
                         output.locations.append(&mut source.locations);
                         output.changed.append(&mut source.changed);
                     } else {
                         output.code.push_str(&format!("pub mod {name} {{\n"));
-                        render(output, child, base, edits, &nested);
+                        render(output, child, base, edits, &nested, extensions);
                         output.code.push_str("}\n");
                     }
                     let field = module_field(name);
@@ -169,34 +243,45 @@ fn render(
         }
         let sig = &slot.signature;
         let name = &sig.ident;
-        let (header, target) = if let Some(owner) = &slot.owner {
+        let target = if let Some(owner) = &slot.owner {
             let tr = format_ident!("__RecastEdit{}", idx);
             let attrs = &slot.lints;
-            let impl_attrs = &module.lints;
-            let mut declaration = sig.clone();
-            for arg in &mut declaration.inputs {
-                match arg {
-                    syn::FnArg::Typed(a) => a.pat = syn::parse_quote!(_),
-                    syn::FnArg::Receiver(r) => r.mutability = None,
-                }
+            let scope = &module.lints;
+            let declaration = declaration(sig);
+            // Keep the original trait as a supertrait. Rust can then
+            // resolve Self::Item even inside macros in the unmodified body.
+            let bound = slot
+                .trait_path
+                .as_ref()
+                .map(|interface| quote!(: ::core::marker::Sized + #interface));
+            output
+                .code
+                .push_str(&quote!(trait #tr #bound { #declaration; }).to_string());
+            if let Some(interface) = &slot.trait_path {
+                // Limit the trait import to this impl. Leave the user's
+                // block intact, including its lints and inner attributes.
+                output.code.push_str("const _: () = { ");
+                output
+                    .code
+                    .push_str(&quote!(#[allow(unused_imports)] use #interface as _;).to_string());
             }
-            (
-                format!(
-                    "{} {{ {}",
-                    quote!(trait #tr { #declaration; } #impl_attrs #attrs impl #tr for #owner),
-                    quote!(#sig)
-                ),
-                quote!(<#owner as #tr>::#name),
-            )
+            output
+                .code
+                .push_str(&quote!(#scope #attrs impl #tr for #owner).to_string());
+            output.code.push_str(" { ");
+            quote!(<#owner as #tr>::#name)
         } else {
-            (quote!(#sig).to_string(), quote!(#name))
+            output.code.push_str(&lints);
+            output.code.push_str(&slot.lints.to_string());
+            quote!(#name)
         };
-        output.code.push_str(&lints);
-        output.code.push_str(&slot.lints.to_string());
-        output.code.push_str(&header);
+        output.code.push_str(&quote!(#sig).to_string());
         append_source(output, &slot.body);
         if slot.owner.is_some() {
             output.code.push('}');
+        }
+        if slot.trait_path.is_some() {
+            output.code.push_str("};");
         }
         output.code.push('\n');
         update.extend(quote!(s.#field = ::std::option::Option::Some(#target);));
@@ -207,7 +292,7 @@ fn render(
         quote!(s)
     };
     output.code.push_str(
-        &quote!(pub fn __recast_register(#arg: &mut #scope::__RecastSlots) { #update }).to_string(),
+        &quote!(#[doc(hidden)] pub fn __recast_register(#arg: &mut #scope::__RecastSlots) { #update }).to_string(),
     );
 }
 
@@ -219,6 +304,7 @@ fn append_source(output: &mut Revision, body: &Source) {
         last: first + body.source.lines().count() - 1,
         path: body.file.clone(),
         line: body.line,
+        method_check: None,
     });
     output.code.extend(std::iter::repeat_n(' ', body.column));
     output.code.push_str(&body.source);

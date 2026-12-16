@@ -119,6 +119,101 @@ fn diagnostics_give_the_original_location() {
 }
 
 #[test]
+fn trait_impl_slots_require_an_ordinary_local_receiver_and_signature() {
+    let app = parse(
+        r#"
+        struct Screen;
+        struct Panel<T>(T);
+        trait Page { fn redraw(&mut self); }
+        impl Page for Screen { fn redraw(&mut self) {} }
+        impl<T> Page for Panel<T> { fn redraw(&mut self) {} }
+        impl Page for &Screen { fn redraw(&mut self) {} }
+        impl From<u32> for Screen { fn from(_:u32) -> Self { Screen } }
+        unsafe impl UnsafeScreen for Screen { fn present(&self) {} }
+        impl Iterator for Screen {
+            type Item = u32;
+            fn next(&mut self) -> Option<Self::Item> { Some(1) }
+            fn last(self) -> Option<<(Self)>::Item> { None }
+        }
+        fn main() {}
+    "#,
+        "",
+    )
+    .unwrap();
+    assert_eq!(app.index.functions, ["<Screen as Page>::redraw"]);
+}
+
+#[test]
+fn separate_type_and_value_imports_do_not_conflict_in_the_index() {
+    let main = r#"
+        mod values { pub fn common() -> u32 { 3 } }
+        mod types { pub type common = u32; }
+        use crate::values::common;
+        use crate::types::common;
+        fn read() -> common { common() }
+        fn main() { println!("{}",read()); }
+    "#;
+    let base = parse(main, "").unwrap();
+    let edit = parse(&main.replace("{ common() }", "{ common() + 1 }"), "").unwrap();
+    assert_eq!(
+        base.index.changes(&base.index, &edit).unwrap().changed,
+        ["read"]
+    );
+}
+
+#[test]
+fn only_new_stateless_helpers_and_literal_docs_are_relaxed() {
+    let original = "fn old<T>(t:T)->T{t} fn main(){}";
+    let base = parse(original, "").unwrap();
+    let check = |code: &str| {
+        let edit = base
+            .index
+            .candidate(
+                Path::new("src/main.rs"),
+                &Sources::from([
+                    ("src/main.rs".into(), code.into()),
+                    ("src/cell.rs".into(), String::new()),
+                ]),
+            )
+            .unwrap();
+        base.index.changes(&base.index, &edit)
+    };
+    for extra in [
+        "fn extra<T>(t:T)->T where T: Copy { t }",
+        "fn extra(f:impl Fn()) { f() }",
+        "fn extra((n,_):(usize,usize))->usize { n }",
+    ] {
+        assert_eq!(
+            check(&format!("{original} {extra}")).unwrap().changed,
+            ["extra"]
+        );
+    }
+    for extra in [
+        "fn extra() { static COUNT:u32=1; }",
+        "fn extra<T>() { thread_local! { static NUM:u32=1; } }",
+        "async fn extra() {}",
+        "unsafe fn extra() {}",
+        "#[cfg(unix)] fn extra() {}",
+    ] {
+        assert!(check(&format!("{original} {extra}")).is_err());
+    }
+    assert!(check(&original.replace("{t}", "{return t;}")).is_err());
+    for attr in [
+        "#[doc(hidden)]",
+        "#[doc=include_str!(\"info.txt\")]",
+        "#[derive_text]",
+    ] {
+        assert!(check(&format!("{attr} {original}")).is_err());
+    }
+    assert!(
+        check(&format!("//! Intro.\n/// Identity.\n{original}"))
+            .unwrap()
+            .changed
+            .is_empty()
+    );
+}
+
+#[test]
 fn added_helper_edits_rebuild_its_callers_and_report_their_source() {
     let host = parse("fn score()->u32 { 1 } fn main(){}", "").unwrap();
     let candidate = |v: &str| {
@@ -183,4 +278,85 @@ fn revision_reuses_untouched_sibling_modules_from_the_host() {
     assert_eq!(patch.changed, ["draw"]);
     assert!(!patch.code.contains("private_calculation"));
     assert!(!patch.code.contains("mod cell"));
+}
+
+fn revision(before: &str, after: &str) -> Result<Revision> {
+    let path = Path::new("main.rs");
+    let snapshot = |code: &str| Sources::from([(path.to_owned(), code.into())]);
+    let host = Program::parse(path, &snapshot(before))?;
+    let next = host.index.candidate(path, &snapshot(after))?;
+    host.index.changes(&host.index, &next)
+}
+
+#[test]
+fn imports_preserve_source_visibility_even_when_the_host_exposes_an_item() {
+    let source = r#"mod parent {
+        mod inner { pub fn public() {} }
+        fn private() {}
+        pub(super) fn through_parent() {}
+        mod sibling {}
+    }
+    mod another {}
+    fn main() {}"#;
+    for path in ["private", "inner::public", "inner::new_helper"] {
+        let next = source
+            .replace(
+                "pub fn public() {}",
+                "pub fn public() {} pub fn new_helper() {}",
+            )
+            .replace(
+                "mod another {}",
+                &format!("mod another {{ use crate::parent::{path} as fresh; }}"),
+            );
+        let error = revision(source, &next).err().expect("out of scope");
+        assert!(error.to_string().contains("module import"), "{error}");
+    }
+    let allowed = source
+        .replace(
+            "mod another {}",
+            "mod another { use crate::parent::through_parent as visible; }",
+        )
+        .replace(
+            "mod sibling {}",
+            "mod sibling { use crate::parent::{private as nearby, inner::public as nested}; }",
+        );
+    assert_eq!(revision(source, &allowed).unwrap().changed.len(), 3);
+}
+
+#[test]
+fn added_imports_check_both_namespaces_and_grouped_self() {
+    for definition in [
+        "pub trait both {}",
+        "pub type both = u8;",
+        "pub use super::Shadow as both;",
+        "#[cfg(unix)] pub trait both {}",
+        "pub use super::other::*;",
+    ] {
+        let base = format!(
+            "pub trait Shadow {{}} mod other {{pub trait both {{}}}} mod source {{pub fn both() {{}} {definition} }} fn main(){{}}"
+        );
+        let edit = format!("{base} use crate::source::both as new_binding;");
+        assert!(revision(&base, &edit).is_err(), "{definition}");
+    }
+    let base = "mod source { pub fn paint() {} } mod app { use crate::source; } fn main(){}";
+    let grouped = base.replace("source;", "source::{self, paint as new_draw};");
+    assert_eq!(revision(base, &grouped).unwrap().changed.len(), 1);
+}
+
+#[test]
+fn extension_names_are_checked_by_rustc_and_nonliteral_attributes_stay_frozen() {
+    let before = "#[derive(Clone)] struct Frame; fn main(){}";
+    for name in ["clone", "into", "try_into", "default"] {
+        let edit = format!("{before} impl Frame {{ pub fn {name}(&self) -> u8 {{ 1 }} }}");
+        let patch = revision(before, &edit).unwrap();
+        assert!(patch.code.contains(&format!("let _ = Frame :: {name} ;")));
+    }
+    for attr in ["#[doc(hidden)]", "#[doc = include_str!(\"missing.txt\")]"] {
+        for edit in [
+            format!("{before} {attr} impl Frame {{ fn fresh(&self) {{}} }}"),
+            format!("{before} impl Frame {{ {attr} fn fresh(&self) {{}} }}"),
+        ] {
+            assert!(revision(before, &edit).is_err(), "{edit}");
+        }
+    }
 }

@@ -4,13 +4,14 @@
 //! and commit that candidate only after its revision loads successfully.
 
 mod generate;
+mod imports;
 mod includes;
 mod model;
 mod parse;
 mod visibility;
 
 use anyhow::{Result, ensure};
-use model::{Module, Slot};
+use model::{ExtensionImport, Module, Slot};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
@@ -22,8 +23,16 @@ pub type Sources = BTreeMap<PathBuf, String>;
 /// Each accepted revision retains both its code and an immutable slot table.
 pub const CAPACITY: u32 = 512;
 
-/// Generated imports and macros can be unused in a partial revision.
-pub const GENERATED_LINTS: &[&str] = &["unused_imports", "unused_macros", "unused", "warnings"];
+/// Partial revisions can omit callers. Private host types become visible
+/// to the revision without changing their original Debug implementations.
+pub const GENERATED_LINTS: &[&str] = &[
+    "missing_debug_implementations",
+    "unused_imports",
+    "unused_macros",
+    "dead_code",
+    "unused",
+    "warnings",
+];
 
 pub struct Program {
     pub host: String,
@@ -32,6 +41,7 @@ pub struct Program {
     pub index: Index,
     root: Module,
     slots: Vec<Slot>,
+    extensions: Vec<ExtensionImport>,
 }
 
 pub struct Index {
@@ -40,12 +50,21 @@ pub struct Index {
     shape: BTreeMap<PathBuf, Vec<Definition>>,
     declared: BTreeSet<String>,
     extra: BTreeMap<String, String>,
+    documented_extras: BTreeSet<String>,
+    imports: imports::Imports,
+    access: imports::Access,
+    // Never introduce a method that could replace a call already compiled
+    // into the resident code, for example one resolved through a trait.
+    resident_names: BTreeSet<String>,
+    opaque_includes: bool,
+    strict_docs: bool,
 }
 
 struct Definition {
     line: usize,
     label: String,
     syntax: String,
+    documented: Vec<String>,
 }
 
 #[derive(Default)]
@@ -61,20 +80,34 @@ struct Location {
     last: usize,
     path: PathBuf,
     line: usize,
+    method_check: Option<String>,
 }
 
 impl Revision {
+    fn location(&self, file: &Path, line: usize) -> Option<&Location> {
+        self.locations
+            .iter()
+            .find(|s| s.path == file && (s.first..=s.last).contains(&line))
+    }
+
+    /// A generated method reference asks rustc to check for competing traits.
+    pub fn method_check(&self, file: &Path, line: usize) -> Option<&str> {
+        self.location(file, line)?.method_check.as_deref()
+    }
+
     /// Translate a compiler error in a replacement body back to the editor.
     pub fn original(&self, file: &Path, line: usize) -> Option<(&Path, usize)> {
-        let origin = self
-            .locations
-            .iter()
-            .find(|s| s.path == file && (s.first..=s.last).contains(&line))?;
+        let origin = self.location(file, line)?;
         Some((&origin.path, origin.line + line - origin.first))
     }
 }
 
 impl Program {
+    /// Include a Cargo-level missing_docs rule in source compatibility checks.
+    pub fn require_docs(&mut self) {
+        self.index.strict_docs = true;
+    }
+
     /// Apply a Cargo forbid to all user code outside generated linkage.
     pub fn forbid_unsafe_code(&mut self) {
         self.root
@@ -94,6 +127,10 @@ impl Program {
 }
 
 impl Index {
+    fn fresh(&self, name: &str) -> bool {
+        !self.resident_names.contains(name.trim_start_matches("r#"))
+    }
+
     /// Keep newly added helpers in the revision rather than allocating
     /// new slots in a running host.
     pub fn candidate(&self, entry: &Path, files: &Sources) -> Result<Program> {
@@ -108,7 +145,12 @@ impl Index {
             .extra
             .keys()
             .chain(next.index.extra.keys())
-            .filter(|&name| accepted.extra.get(name) != next.index.extra.get(name))
+            .filter(|&name| {
+                accepted.extra.get(name) != next.index.extra.get(name)
+                    || ((self.strict_docs || next.index.strict_docs)
+                        && accepted.documented_extras.contains(name)
+                        && !next.index.documented_extras.contains(name))
+            })
             .cloned()
             .collect();
         // New helper functions live in a revision. Regenerate previously
@@ -123,14 +165,29 @@ impl Index {
                     .then_some(new)
             })
             .collect();
-        let mut patch = generate::revision(&next.root, &self.bodies, &edits);
+        let mut patch = generate::revision(&next.root, &self.bodies, &edits, &next.extensions);
         patch.changed.extend(helpers);
         Ok(patch)
     }
 
     fn compatible(&self, other: &Self) -> Result<()> {
+        self.check_imports(other)?;
         for (path, shape) in &self.shape {
             let current = other.shape.get(path).map(Vec::as_slice).unwrap_or(&[]);
+            if self.strict_docs || other.strict_docs {
+                for (old, new) in shape.iter().zip(current) {
+                    if old.syntax == new.syntax
+                        && let Some(name) =
+                            old.documented.iter().find(|n| !new.documented.contains(n))
+                    {
+                        anyhow::bail!(
+                            "{}:{}: rebuild required. Restore a doc comment on {name} while missing_docs is enforced",
+                            path.display(),
+                            new.line
+                        );
+                    }
+                }
+            }
             let mismatch = shape
                 .iter()
                 .zip(current)

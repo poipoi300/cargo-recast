@@ -9,6 +9,18 @@ use syn::{Ident, ImplItem, Item, UseTree, Visibility, parse_quote};
 
 use crate::model::conditional;
 
+/// Number of path segments shared by every caller in the original scope.
+pub fn scope_depth(path: &[Ident], vis: &Visibility) -> Option<usize> {
+    match vis {
+        Visibility::Inherited => Some(path.len()),
+        Visibility::Public(_) => Some(0),
+        Visibility::Restricted(r) if r.path.is_ident("crate") => Some(0),
+        Visibility::Restricted(r) if r.path.is_ident("self") => Some(path.len()),
+        Visibility::Restricted(r) if r.path.is_ident("super") => path.len().checked_sub(1),
+        _ => None,
+    }
+}
+
 pub fn local_globs(items: &mut [Item], root: bool) -> BTreeSet<Ident> {
     let children: BTreeSet<_> = items
         .iter()
@@ -67,7 +79,12 @@ pub fn exports(hidden: &BTreeSet<Ident>) -> TokenStream {
 
 pub fn expose(item: &mut Item, hidden: &mut BTreeSet<Ident>) {
     let (attrs, vis, name) = match item {
-        Item::Mod(x) => (&x.attrs, &mut x.vis, &x.ident),
+        Item::Mod(x) => {
+            if !matches!(x.vis, Visibility::Public(_)) {
+                x.attrs.push(parse_quote!(#[doc(hidden)]));
+            }
+            (&x.attrs, &mut x.vis, &x.ident)
+        }
         Item::Fn(x) => (&x.attrs, &mut x.vis, &x.sig.ident),
         Item::Const(x) => (&x.attrs, &mut x.vis, &x.ident),
         Item::Static(x) => (&x.attrs, &mut x.vis, &x.ident),

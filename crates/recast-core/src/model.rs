@@ -22,9 +22,40 @@ pub(crate) struct Module {
 // a function can make a valid edit silently call a different macro.
 pub(crate) enum Member {
     Use(TokenStream),
-    Helper(Source),
+    Helper(TokenStream, Source),
+    Extension(Box<Extension>),
     Function(usize),
     Child(Ident, Module),
+}
+
+pub(crate) struct Extension {
+    pub id: Ident,
+    pub visibility: syn::Visibility,
+    pub owner: Type,
+    pub method: Signature,
+    pub lints: TokenStream,
+    pub declaration_attrs: TokenStream,
+    pub body_attrs: TokenStream,
+    pub body: Source,
+}
+
+// An edit crate cannot add inherent methods directly to a resident type.
+// Make its extension trait visible only where the method would be visible.
+pub(crate) struct ExtensionImport {
+    pub module: Vec<Ident>,
+    pub visible_from: usize,
+    pub id: Ident,
+}
+
+impl ExtensionImport {
+    pub fn new(path: &[Ident], vis: &syn::Visibility, index: usize) -> Option<Self> {
+        let visible_from = crate::visibility::scope_depth(path, vis)?;
+        Some(Self {
+            module: path.to_vec(),
+            visible_from,
+            id: format_ident!("__RecastExtra{index}"),
+        })
+    }
 }
 
 pub(crate) struct Slot {
@@ -33,6 +64,7 @@ pub(crate) struct Slot {
     pub name: String,
     pub signature: Signature,
     pub owner: Option<Type>,
+    pub trait_path: Option<syn::Path>,
     pub pointer: TokenStream,
     pub args: Vec<Ident>,
     pub normal: String,
@@ -50,6 +82,22 @@ pub(crate) struct Source {
 struct Unsupported(bool);
 
 impl<'ast> Visit<'ast> for Unsupported {
+    fn visit_qself(&mut self, q: &'ast syn::QSelf) {
+        if unqualified_self(q) {
+            self.0 = true;
+        }
+        visit::visit_qself(self, q);
+    }
+
+    fn visit_path(&mut self, path: &'ast syn::Path) {
+        // Self::Item depends on the enclosing trait. A generated function
+        // pointer outside the impl has no such implicit trait context.
+        if path.segments.len() > 1 && path.segments[0].ident == "Self" {
+            self.0 = true;
+        }
+        visit::visit_path(self, path);
+    }
+
     fn visit_type(&mut self, ty: &'ast Type) {
         if matches!(ty, Type::ImplTrait(_) | Type::Infer(_) | Type::Macro(_)) {
             self.0 = true;
@@ -57,6 +105,15 @@ impl<'ast> Visit<'ast> for Unsupported {
         visit::visit_type(self, ty);
     }
 }
+
+fn unqualified_self(q: &syn::QSelf) -> bool {
+    let mut ty = &*q.ty;
+    while let Type::Paren(paren) = ty {
+        ty = &paren.elem;
+    }
+    q.position == 0 && matches!(ty, Type::Path(ty) if ty.path.is_ident("Self"))
+}
+
 struct HasStatic(bool);
 impl<'ast> Visit<'ast> for HasStatic {
     fn visit_item_static(&mut self, _: &'ast syn::ItemStatic) {
@@ -76,16 +133,21 @@ impl<'ast> Visit<'ast> for HasStatic {
 
 // Methods elide a borrowed result against &self. Plain function pointers
 // lack receivers, so carry that relationship explicitly into the slot type.
-struct BorrowSelf;
+#[derive(Default)]
+struct BorrowSelf {
+    used: bool,
+}
 impl VisitMut for BorrowSelf {
     fn visit_type_reference_mut(&mut self, ty: &mut syn::TypeReference) {
         if ty.lifetime.is_none() {
+            self.used = true;
             ty.lifetime = Some(syn::parse_quote!('__recast));
         }
         visit_mut::visit_type_reference_mut(self, ty);
     }
     fn visit_lifetime_mut(&mut self, lifetime: &mut syn::Lifetime) {
         if lifetime.ident == "_" {
+            self.used = true;
             *lifetime = syn::parse_quote!('__recast);
         }
     }
@@ -135,13 +197,22 @@ pub(crate) fn ordinary(attrs: &[Attribute]) -> bool {
     })
 }
 
+// A helper introduced after startup is compiled with its callers. Unlike a
+// host slot, it needs no single, nameable function-pointer type.
+pub(crate) fn stateless(sig: &Signature, body: &Block) -> bool {
+    let mut statics = HasStatic(false);
+    statics.visit_block(body);
+    !statics.0
+        && sig.abi.is_none()
+        && sig.asyncness.is_none()
+        && sig.constness.is_none()
+        && matches!(sig.safety, syn::Safety::Default)
+        && sig.variadic.is_none()
+}
+
 impl Slot {
     pub fn new(index: usize, sig: &Signature, body: &Block, owner: Option<&Type>) -> Option<Self> {
-        if sig.abi.is_some()
-            || sig.asyncness.is_some()
-            || sig.constness.is_some()
-            || !matches!(sig.safety, syn::Safety::Default)
-            || sig.variadic.is_some()
+        if !stateless(sig, body)
             || !sig.generics.params.is_empty()
             || sig.generics.where_clause.is_some()
         {
@@ -149,9 +220,7 @@ impl Slot {
         }
         let mut check = Unsupported(false);
         check.visit_signature(sig);
-        let mut statics = HasStatic(false);
-        statics.visit_block(body);
-        if check.0 || statics.0 {
+        if check.0 {
             return None;
         }
         let mut types = Vec::new();
@@ -196,9 +265,12 @@ impl Slot {
             && let Some(Type::Reference(receiver)) = types.first_mut()
             && receiver.lifetime.is_none()
         {
-            receiver.lifetime = Some(syn::parse_quote!('__recast));
-            BorrowSelf.visit_return_type_mut(&mut output);
-            bound = quote!(for<'__recast>);
+            let mut borrow = BorrowSelf::default();
+            borrow.visit_return_type_mut(&mut output);
+            if borrow.used {
+                receiver.lifetime = Some(syn::parse_quote!('__recast));
+                bound = quote!(for<'__recast>);
+            }
         }
         let mut signature = sig.clone();
         if let Some(ty) = owner {
@@ -217,6 +289,7 @@ impl Slot {
             name: sig.ident.to_string(),
             signature,
             owner: owner.cloned(),
+            trait_path: None,
             pointer: quote!(#bound fn(#(#types),*) #output),
             args,
             normal: body.to_token_stream().to_string(),

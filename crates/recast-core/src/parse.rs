@@ -6,11 +6,13 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use proc_macro2::{Span, TokenStream};
 use quote::{ToTokens, quote};
-use syn::{Block, Ident, ImplItem, Item, Signature, Type, spanned::Spanned};
+use syn::{Block, Ident, ImplItem, Item, Signature, Type, spanned::Spanned, visit::Visit};
 
 use crate::{
-    Definition, Index, Program, Sources, generate,
-    model::{Member, Module, Slot, Source, conditional, ordinary},
+    Definition, Index, Program, Sources, generate, imports,
+    model::{
+        Extension, ExtensionImport, Member, Module, Slot, Source, conditional, ordinary, stateless,
+    },
     visibility,
 };
 
@@ -23,6 +25,13 @@ struct Builder<'a> {
     base: Option<&'a Index>,
     declared: BTreeSet<String>,
     extra: BTreeMap<String, String>,
+    documented_extras: BTreeSet<String>,
+    imports: imports::Imports,
+    access: imports::Access,
+    resident_names: BTreeSet<String>,
+    opaque_includes: bool,
+    strict_docs: bool,
+    extensions: Vec<ExtensionImport>,
 }
 
 pub(super) fn parse(
@@ -36,6 +45,13 @@ pub(super) fn parse(
         base,
         declared: BTreeSet::new(),
         extra: BTreeMap::new(),
+        documented_extras: BTreeSet::new(),
+        imports: imports::Imports::new(),
+        access: imports::Access::default(),
+        resident_names: BTreeSet::new(),
+        opaque_includes: false,
+        strict_docs: false,
+        extensions: vec![],
         files,
         modules: Sources::new(),
         slots: vec![],
@@ -56,7 +72,9 @@ pub(super) fn parse(
     root.lints = scoped_lints(&file.attrs);
     let code = if host {
         let runtime = generate::runtime();
-        quote!(#file #runtime).to_string()
+        // This private dylib exposes otherwise private items to our edit
+        // crates. Only the unmodified app declares the public API.
+        quote!(#![doc(hidden)] #file #runtime).to_string()
     } else {
         String::new()
     };
@@ -66,6 +84,7 @@ pub(super) fn parse(
                 line: 1,
                 label: "A build input or another target".into(),
                 syntax: text.clone(),
+                documented: vec![],
             }]
         });
     }
@@ -78,13 +97,31 @@ pub(super) fn parse(
             shape: builder.shape,
             declared: builder.declared,
             extra: builder.extra,
+            documented_extras: builder.documented_extras,
+            imports: builder.imports,
+            access: builder.access,
+            resident_names: builder.resident_names,
+            opaque_includes: builder.opaque_includes,
+            strict_docs: builder.strict_docs,
         },
         root,
         slots: builder.slots,
+        extensions: builder.extensions,
     })
 }
 
 impl Builder<'_> {
+    fn record_names(&mut self, text: &str) {
+        if self.base.is_none() {
+            // Include names in macro invocations and format strings too.
+            self.resident_names.extend(
+                text.split(|c: char| !c.is_alphanumeric() && c != '_')
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_owned),
+            );
+        }
+    }
+
     fn file(&mut self, path: &Path) -> Result<syn::File> {
         let text = self.files.get(path).with_context(|| {
             format!(
@@ -96,13 +133,42 @@ impl Builder<'_> {
             let pos = e.span().start();
             anyhow::anyhow!("{}:{}:{}: {e}", path.display(), pos.line, pos.column + 1)
         })?;
-        let attrs = &file.attrs;
+        self.record_names(text);
+        if self.base.is_none() && text.contains("include") {
+            let mut inputs = crate::includes::Inputs {
+                source: path,
+                paths: vec![],
+                opaque: false,
+            };
+            inputs.visit_file(&file);
+            self.opaque_includes |= inputs.opaque;
+            for input in inputs.paths {
+                if let Some(contents) = self.files.get(&input) {
+                    self.record_names(contents);
+                    self.opaque_includes |= contents.contains("include")
+                        && contents
+                            .parse()
+                            .map_or(true, crate::includes::contains_include);
+                } else {
+                    self.opaque_includes = true;
+                }
+            }
+        }
+        self.strict_docs |= denies_docs(&file.attrs);
+        let attrs = file.attrs.iter().filter(|a| !literal_doc(a));
         self.shape.insert(
             path.to_owned(),
             vec![Definition {
                 line: 1,
                 label: "Crate or module attributes".into(),
                 syntax: quote!(#(#attrs)*).to_string(),
+                documented: file
+                    .attrs
+                    .iter()
+                    .any(literal_doc)
+                    .then(|| "the module".into())
+                    .into_iter()
+                    .collect(),
             }],
         );
         Ok(file)
@@ -122,6 +188,19 @@ impl Builder<'_> {
             file.display()
         );
         let mut module = Module::default();
+        let local_types: BTreeSet<_> = items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Struct(s) if s.generics.params.is_empty() && !conditional(&s.attrs) => {
+                    Some(s.ident.clone())
+                }
+                Item::Enum(e) if e.generics.params.is_empty() && !conditional(&e.attrs) => {
+                    Some(e.ident.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        self.access.record(path, items);
         let filters = visibility::local_globs(items, path.is_empty());
         let mut hidden = BTreeSet::new();
         let mut loaded_modules = BTreeMap::<String, usize>::new();
@@ -130,27 +209,36 @@ impl Builder<'_> {
                 continue;
             }
             if let Item::Fn(f) = item {
-                let mut parts: Vec<_> = path.iter().map(ToString::to_string).collect();
-                parts.push(f.sig.ident.to_string());
-                let key = parts.join("::");
+                let key = qualified(path, None, &f.sig.ident);
                 if let Some(base) = self.base
                     && !base.declared.contains(&key)
                     && ordinary(&f.attrs)
                     && f.sig.ident != "main"
-                    && Slot::new(0, &f.sig, &f.block, None).is_some()
+                    && stateless(&f.sig, &f.block)
                 {
                     if glob && matches!(f.vis, syn::Visibility::Inherited) {
                         hidden.insert(f.sig.ident.clone());
                     }
-                    module
-                        .members
-                        .push(Member::Helper(self.source(file, f.span())?));
-                    self.extra.insert(key, f.to_token_stream().to_string());
+                    self.strict_docs |= denies_docs(&f.attrs);
+                    if matches!(f.vis, syn::Visibility::Public(_))
+                        && f.attrs.iter().any(literal_doc)
+                    {
+                        self.documented_extras.insert(key.clone());
+                    }
+                    let mut attrs = std::mem::take(&mut f.attrs);
+                    let semantic = attrs.iter().filter(|a| !literal_doc(a));
+                    self.extra.insert(key, quote!(#(#semantic)* #f).to_string());
+                    filter_generated_lints(&mut attrs);
+                    module.members.push(Member::Helper(
+                        quote!(#(#attrs)*),
+                        self.source(file, f.span())?,
+                    ));
                     continue;
                 }
                 self.declared.insert(key);
             }
-            let mut shape = item.clone();
+            let mut documented = vec![];
+            let mut shape = declaration(item, &mut documented, &mut self.strict_docs);
             match (&mut *item, &mut shape) {
                 (Item::Fn(f), Item::Fn(s))
                     if ordinary(&f.attrs) && (!path.is_empty() || f.sig.ident != "main") =>
@@ -161,28 +249,28 @@ impl Builder<'_> {
                     }
                 }
                 (Item::Impl(imp), Item::Impl(s))
-                    if imp.trait_.is_none()
+                    if imp.unsafety.is_none()
                         && imp.generics.params.is_empty()
                         && imp.generics.where_clause.is_none()
                         && ordinary(&imp.attrs) =>
                 {
-                    for (method, copy) in imp.items.iter_mut().zip(&mut s.items) {
-                        if let (ImplItem::Fn(f), ImplItem::Fn(m)) = (method, copy)
-                            && ordinary(&f.attrs)
-                            && self.register(
-                                &mut module,
-                                file,
-                                path,
-                                &f.sig,
-                                &mut f.block,
-                                Some(&imp.self_ty),
-                            )?
-                        {
-                            let mut lints = scoped_lints(&imp.attrs);
-                            lints.extend(scoped_lints(&f.attrs));
-                            self.slots.last_mut().unwrap().lints = lints;
-                            m.block.stmts.clear();
-                        }
+                    let local = matches!(&*imp.self_ty, Type::Path(p)
+                        if p.qself.is_none() && p.path.get_ident().is_some_and(|id| local_types.contains(id)));
+                    let simple_trait = imp.trait_.as_ref().is_some_and(|(name, _)| {
+                        local && name.segments.iter().all(|s| s.arguments.is_none())
+                    });
+                    if imp.trait_.is_none() || simple_trait {
+                        self.methods(
+                            &mut module,
+                            file,
+                            path,
+                            imp,
+                            s,
+                            local && imp.trait_.is_none(),
+                        )?;
+                    }
+                    if local && imp.trait_.is_none() && s.items.is_empty() && s.attrs.is_empty() {
+                        continue;
                     }
                 }
                 (Item::Mod(child), Item::Mod(copy)) => {
@@ -264,6 +352,24 @@ impl Builder<'_> {
                 (Item::Use(u), _) => {
                     module.restricted_exports |= matches!(u.vis, syn::Visibility::Restricted(_));
                     module.members.push(Member::Use(quote!(#u)));
+                    if let Some(bindings) = imports::named(u, path, file) {
+                        for (key, binding) in bindings {
+                            if self
+                                .base
+                                .is_some_and(|base| !base.imports.contains_key(&key))
+                            {
+                                self.extra.insert(key.clone(), binding.target.clone());
+                                module.restricted_exports = true;
+                            }
+                            ensure!(
+                                self.imports.insert(key, binding).is_none(),
+                                "{}:{}: duplicate module import",
+                                file.display(),
+                                u.span().start().line
+                            );
+                        }
+                        continue;
+                    }
                 }
                 (Item::ExternCrate(e), _) => {
                     module.restricted_exports |= matches!(e.vis, syn::Visibility::Restricted(_));
@@ -275,6 +381,7 @@ impl Builder<'_> {
                 line: item.span().start().line,
                 label: label(&shape),
                 syntax: shape.to_token_stream().to_string(),
+                documented,
             });
             if self.host || glob {
                 visibility::expose(item, &mut hidden);
@@ -290,6 +397,108 @@ impl Builder<'_> {
             items.push(generate::fields(&module, &self.slots));
         }
         Ok(module)
+    }
+
+    fn methods(
+        &mut self,
+        module: &mut Module,
+        file: &Path,
+        path: &[Ident],
+        imp: &mut syn::ItemImpl,
+        shape: &mut syn::ItemImpl,
+        allow_extensions: bool,
+    ) -> Result<()> {
+        let owner = &imp.self_ty;
+        let copies = std::mem::take(&mut shape.items);
+        for (method, mut copy) in imp.items.iter_mut().zip(copies) {
+            if let (ImplItem::Fn(f), ImplItem::Fn(m)) = (method, &mut copy)
+                && ordinary(&f.attrs)
+            {
+                let mut lints = scoped_lints(&imp.attrs);
+                lints.extend(scoped_lints(&f.attrs));
+                let key = qualified(path, Some(owner), &f.sig.ident);
+                if allow_extensions
+                    && let Some(base) = self.base
+                    && !base.declared.contains(&key)
+                    && !m.attrs.iter().any(|attr| attr.path().is_ident("doc"))
+                    && Slot::new(0, &f.sig, &f.block, Some(owner)).is_some()
+                    && let Some(import) = ExtensionImport::new(path, &f.vis, self.extensions.len())
+                {
+                    let line = f.sig.ident.span().start().line;
+                    ensure!(
+                        !base.opaque_includes,
+                        "{}:{line}: rebuild required. Cannot verify method name {key} against generated include! items",
+                        file.display()
+                    );
+                    ensure!(
+                        base.fresh(&f.sig.ident.to_string()),
+                        "{}:{line}: rebuild required. The method name {} already appears in the original sources",
+                        file.display(),
+                        f.sig.ident
+                    );
+                    let syntax = quote!(#lints #m).to_string();
+                    ensure!(
+                        self.extra.insert(key.clone(), syntax).is_none(),
+                        "duplicate method {key}"
+                    );
+                    if matches!(f.vis, syn::Visibility::Public(_))
+                        && f.attrs.iter().any(literal_doc)
+                    {
+                        self.documented_extras.insert(key.clone());
+                    }
+                    let mut attrs = f.attrs.clone();
+                    filter_generated_lints(&mut attrs);
+                    let declaration_attrs = attrs.iter().filter(|a| {
+                        ["must_use", "deprecated", "doc", "allow", "deny", "warn"]
+                            .iter()
+                            .any(|name| a.path().is_ident(name))
+                    });
+                    let body_attrs = attrs.iter().filter(|a| {
+                        !a.path().is_ident("must_use")
+                            && !a.path().is_ident("deprecated")
+                            && !literal_doc(a)
+                    });
+                    module.members.push(Member::Extension(Box::new(Extension {
+                        id: import.id.clone(),
+                        visibility: f.vis.clone(),
+                        owner: (**owner).clone(),
+                        method: f.sig.clone(),
+                        lints: scoped_lints(&imp.attrs),
+                        declaration_attrs: quote!(#(#declaration_attrs)*),
+                        body_attrs: quote!(#(#body_attrs)*),
+                        body: self.source(file, f.block.brace_token.span.join())?,
+                    })));
+                    self.extensions.push(import);
+                    continue;
+                }
+                if allow_extensions {
+                    self.declared.insert(key);
+                }
+                if self.register(module, file, path, &f.sig, &mut f.block, Some(owner))? {
+                    let slot = self.slots.last_mut().unwrap();
+                    slot.lints = lints;
+                    if let Some((interface, _)) = &imp.trait_ {
+                        let method = &f.sig.ident;
+                        let prefix = path
+                            .iter()
+                            .map(|part| format!("{part}::"))
+                            .collect::<String>();
+                        let trait_name = interface
+                            .to_token_stream()
+                            .to_string()
+                            .replace(" :: ", "::");
+                        slot.name = format!(
+                            "{prefix}<{} as {trait_name}>::{method}",
+                            owner.to_token_stream()
+                        );
+                        slot.trait_path = Some(interface.clone());
+                    }
+                    m.block.stmts.clear();
+                }
+            }
+            shape.items.push(copy);
+        }
+        Ok(())
     }
 
     fn module_path(&self, dir: &Path, gated: bool) -> Result<Option<PathBuf>> {
@@ -335,12 +544,7 @@ impl Builder<'_> {
         let Some(mut slot) = Slot::new(index, sig, block, owner) else {
             return Ok(false);
         };
-        let mut name: Vec<_> = path.iter().map(ToString::to_string).collect();
-        if let Some(ty) = owner {
-            name.push(ty.to_token_stream().to_string());
-        }
-        name.push(sig.ident.to_string());
-        slot.name = name.join("::");
+        slot.name = qualified(path, owner, &sig.ident);
         slot.body = self.source(file, block.brace_token.span.join())?;
         ensure!(
             slot.body.source.starts_with('{') && slot.body.source.ends_with('}'),
@@ -354,6 +558,64 @@ impl Builder<'_> {
         self.slots.push(slot);
         Ok(true)
     }
+}
+
+fn qualified(path: &[Ident], owner: Option<&Type>, name: &Ident) -> String {
+    let mut parts = path.iter().map(ToString::to_string).collect::<Vec<_>>();
+    if let Some(ty) = owner {
+        parts.push(ty.to_token_stream().to_string());
+    }
+    parts.push(name.to_string());
+    parts.join("::")
+}
+
+// `///` and `//!` are literal doc attributes. Never erase doc(hidden),
+// include_str! inputs, lint levels or the tokens passed to procedural macros.
+fn literal_doc(attr: &syn::Attribute) -> bool {
+    attr.path().is_ident("doc")
+        && matches!(&attr.meta, syn::Meta::NameValue(pair)
+            if matches!(&pair.value, syn::Expr::Lit(lit) if matches!(lit.lit, syn::Lit::Str(_))))
+}
+
+fn denies_docs(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|a| {
+        (a.path().is_ident("deny") || a.path().is_ident("forbid"))
+            && a.parse_args_with(
+                syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+            )
+            .is_ok_and(|items| items.iter().any(|m| m.path().is_ident("missing_docs")))
+    })
+}
+
+fn declaration(item: &Item, documented: &mut Vec<String>, strict: &mut bool) -> Item {
+    let mut shape = item.clone();
+    let mut record =
+        |attrs: &mut Vec<syn::Attribute>, visibility: &syn::Visibility, name: &Ident| {
+            *strict |= denies_docs(attrs);
+            if matches!(visibility, syn::Visibility::Public(_)) && attrs.iter().any(literal_doc) {
+                documented.push(name.to_string());
+            }
+            attrs.retain(|a| !literal_doc(a));
+        };
+    // Keep the actual attributes for rustc. Only the comparison
+    // ignores literal prose on ordinary declarations.
+    match &mut shape {
+        Item::Fn(f) if ordinary(&f.attrs) => record(&mut f.attrs, &f.vis, &f.sig.ident),
+        Item::Mod(m) if ordinary(&m.attrs) => record(&mut m.attrs, &m.vis, &m.ident),
+        Item::Impl(imp) if ordinary(&imp.attrs) => {
+            imp.attrs.retain(|a| !literal_doc(a));
+            for method in &mut imp.items {
+                if let ImplItem::Fn(f) = method
+                    && ordinary(&f.attrs)
+                {
+                    record(&mut f.attrs, &f.vis, &f.sig.ident);
+                }
+            }
+            *strict |= denies_docs(&imp.attrs);
+        }
+        _ => {}
+    }
+    shape
 }
 
 fn filter_generated_lints(attrs: &mut Vec<syn::Attribute>) {
@@ -387,7 +649,7 @@ fn filter_generated_lints(attrs: &mut Vec<syn::Attribute>) {
 fn scoped_lints(attrs: &[syn::Attribute]) -> TokenStream {
     let mut lints = TokenStream::new();
     for attr in attrs {
-        if ["allow", "deny", "forbid", "warn"]
+        if ["allow", "deny", "forbid", "warn", "expect"]
             .iter()
             .any(|name| attr.path().is_ident(name))
         {

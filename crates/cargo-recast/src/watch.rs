@@ -42,6 +42,12 @@ impl Setup {
                     if self.plan.forbid_unsafe {
                         candidate.forbid_unsafe_code();
                     }
+                    if self.plan.arguments.windows(2).any(|pair| {
+                        matches!(pair[0].as_str(), "--forbid" | "--deny" | "-D" | "-F")
+                            && matches!(pair[1].as_str(), "missing_docs" | "missing-docs")
+                    }) {
+                        candidate.require_docs();
+                    }
                     Ok((base.changes(active, &candidate)?, candidate.index))
                 })?;
             handle

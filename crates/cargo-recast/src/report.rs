@@ -80,10 +80,16 @@ impl Report {
                 let (status, help) = if msg.contains("rebuild required")
                     || msg.contains("Restore it or rebuild")
                 {
-                    (
-                        "rebuild_required",
-                        "Keep the same signatures and types. Use keyed state with a fallback, or save and relaunch explicitly.",
-                    )
+                    let suggestion = if msg.contains("module import") {
+                        "Keep the original module imports. Use a full path or put the new use inside the edited function."
+                    } else if msg.contains("method name") {
+                        "Choose an unused method name or add a free helper that takes the object as an argument."
+                    } else if msg.contains("method set") {
+                        "Keep existing method signatures. Add a free helper that takes the object as an argument."
+                    } else {
+                        "Keep the same signatures and types. Use keyed state with a fallback, or save and relaunch explicitly."
+                    };
+                    ("rebuild_required", suggestion)
                 } else if msg.contains("merge conflict") {
                     (
                         "conflict",
