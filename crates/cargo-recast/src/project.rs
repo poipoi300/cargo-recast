@@ -113,18 +113,18 @@ impl Project {
     }
 
     pub fn target(&self, plan: &Plan, branch: Option<String>) -> Result<Target> {
-        let entry = plan
-            .root
-            .join(&plan.entry)
-            .canonicalize()?
-            .strip_prefix(&self.root)
+        // Git and Cargo report ordinary paths, while canonicalization returns
+        // Windows' verbatim spelling. Compare only canonical paths.
+        let root = fs::canonicalize(&self.root)?;
+        let entry = fs::canonicalize(plan.root.join(&plan.entry))?
+            .strip_prefix(&root)
             .context("start Recast at the workspace root")?
             .to_owned();
         let mut paths = BTreeSet::new();
         paths.insert(entry.clone());
-        let package = plan.manifest.strip_prefix(&self.root)?;
-        let workspace = plan.root.strip_prefix(&self.root)?;
-        for dir in [workspace, package] {
+        let package = fs::canonicalize(&plan.manifest)?;
+        let workspace = fs::canonicalize(&plan.root)?;
+        for dir in [workspace.strip_prefix(&root)?, package.strip_prefix(&root)?] {
             for name in [
                 "Cargo.toml",
                 "build.rs",
@@ -138,11 +138,11 @@ impl Project {
                 }
             }
         }
-        let canonical = fs::canonicalize(&self.root)?;
+        let build = fs::canonicalize(plan.root.join("target")).unwrap_or(workspace.join("target"));
         for input in &plan.inputs {
             let actual = fs::canonicalize(input)?;
-            if let Ok(relative) = actual.strip_prefix(&canonical)
-                && !input.starts_with(plan.root.join("target"))
+            if let Ok(relative) = actual.strip_prefix(&root)
+                && !actual.starts_with(&build)
             {
                 paths.insert(relative.to_owned());
             }
@@ -322,8 +322,55 @@ fn merge(path: &Path, live: &str, base: &str, agent: &str) -> Result<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// A spelling of `dir` that differs from its canonical form like Git's
+    /// and Cargo's paths do on Windows: a symlink on Unix, and the plain path
+    /// there (canonicalization yields the verbatim form).
+    pub(crate) fn alias(dir: &Path) -> PathBuf {
+        #[cfg(unix)]
+        {
+            let link = dir.with_file_name("alias");
+            std::os::unix::fs::symlink(dir, &link).unwrap();
+            link
+        }
+        #[cfg(not(unix))]
+        dir.to_owned()
+    }
+
+    #[test]
+    fn target_accepts_noncanonical_cargo_and_git_paths() {
+        let scratch = tempfile::tempdir().unwrap();
+        let real = scratch.path().join("app");
+        fs::create_dir_all(real.join("src")).unwrap();
+        fs::create_dir_all(real.join("target")).unwrap();
+        fs::write(real.join("target/out.rs"), "").unwrap();
+        for file in ["Cargo.toml", "Cargo.lock", "src/main.rs", "src/data.txt"] {
+            fs::write(real.join(file), "").unwrap();
+        }
+        let root = alias(&real);
+        let plan: Plan = serde_json::from_value(serde_json::json!({
+            "root": root, "entry": "src/main.rs", "libdir": "", "manifest": root,
+            "compiler": "rustc", "arguments": [], "resources": [], "frozen": "",
+            "forbid_unsafe": false, "crate_name": "app", "variables": {},
+            "inputs": [root.join("src/data.txt"), root.join("target/out.rs")],
+        }))
+        .unwrap();
+        let project = Project {
+            cache: root.join("target/recast"),
+            root,
+            common: None,
+        };
+        let target = project.target(&plan, None).unwrap();
+        assert_eq!(target.entry, Path::new("src/main.rs"));
+        let expected = ["Cargo.lock", "Cargo.toml", "src/data.txt", "src/main.rs"];
+        assert_eq!(
+            target.paths,
+            expected.iter().map(PathBuf::from).collect::<BTreeSet<_>>()
+        );
+    }
+
     #[test]
     fn independent_changes_merge_and_conflicts_fail() {
         let path = Path::new("menu.rs");

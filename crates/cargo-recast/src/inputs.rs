@@ -25,11 +25,9 @@ pub fn capture(cargo: &mut Command, dir: &Path, project: &Path) -> Result<Plan> 
     // Only the binary's own depfile contains resources needed by the
     // generated crates. Dependency source trees stay outside the mirror.
     plan.frozen = dir.join("inputs");
-    for path in &plan.inputs {
-        if let Ok(relative) = path.canonicalize()?.strip_prefix(project) {
-            plan.resources.insert(relative.to_owned());
-        }
-    }
+    // Cargo and Git give ordinary paths, canonicalization may not.
+    let project = project.canonicalize()?;
+    plan.resources = resources(&plan.inputs, &project)?;
     let mut paths = BTreeSet::new();
     let mut generated = BTreeSet::new();
     for line in out.stdout.split(|c| *c == b'\n') {
@@ -55,7 +53,7 @@ pub fn capture(cargo: &mut Command, dir: &Path, project: &Path) -> Result<Plan> 
                 let Some(manifest) = msg["manifest_path"].as_str().map(Path::new) else {
                     continue;
                 };
-                let local = manifest.starts_with(project);
+                let local = is_local(manifest, &project);
                 if local {
                     plan.inputs.insert(manifest.to_owned());
                 }
@@ -106,6 +104,22 @@ pub fn capture(cargo: &mut Command, dir: &Path, project: &Path) -> Result<Plan> 
     Ok(plan)
 }
 
+fn resources(inputs: &BTreeSet<PathBuf>, project: &Path) -> Result<BTreeSet<PathBuf>> {
+    let mut resources = BTreeSet::new();
+    for path in inputs {
+        if let Ok(relative) = path.canonicalize()?.strip_prefix(project) {
+            resources.insert(relative.to_owned());
+        }
+    }
+    Ok(resources)
+}
+
+fn is_local(manifest: &Path, project: &Path) -> bool {
+    manifest
+        .canonicalize()
+        .is_ok_and(|manifest| manifest.starts_with(project))
+}
+
 fn depfile(artifact: &Path) -> Option<PathBuf> {
     let stem = artifact.file_stem()?.to_str()?;
     let parent = artifact.parent()?;
@@ -141,4 +155,28 @@ pub fn dependencies(
         }
     }
     Ok(paths)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::project::tests::alias;
+
+    #[test]
+    fn local_paths_are_found_through_noncanonical_roots() {
+        let scratch = tempfile::tempdir().unwrap();
+        let real = scratch.path().join("app");
+        fs::create_dir_all(real.join("src")).unwrap();
+        fs::write(real.join("src/data.txt"), "").unwrap();
+        fs::write(real.join("Cargo.toml"), "").unwrap();
+        let root = alias(&real);
+        let project = root.canonicalize().unwrap();
+        let inputs = BTreeSet::from([root.join("src/data.txt")]);
+        assert_eq!(
+            resources(&inputs, &project).unwrap(),
+            BTreeSet::from([PathBuf::from("src/data.txt")])
+        );
+        assert!(is_local(&root.join("Cargo.toml"), &project));
+        assert!(!is_local(scratch.path(), &project));
+    }
 }
