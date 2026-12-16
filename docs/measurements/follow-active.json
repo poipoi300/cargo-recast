@@ -1,0 +1,878 @@
+{
+  "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)",
+  "binary_sha256": {
+    "before": "063b91ee0a87d24ec5e94cb37a76648984ed6b8728fedbde8f969f44943ad067",
+    "after": "2b540edc2814340c3220fbfbe6b5af9247f278155319e940f019f97d64264c45"
+  },
+  "same_file": true,
+  "platform": "Linux-7.3.6-zen1-2-zen-x86_64-with-glibc2.44",
+  "tick_ms": 10.0,
+  "logical_cpus": 32,
+  "extra_rules": 8000,
+  "samples": [
+    {
+      "arm": "before",
+      "iteration": 0,
+      "operation": "check",
+      "elapsed_ms": 318.1854449794628,
+      "cpu_ms": 309.7069999999999,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 4.8
+    },
+    {
+      "arm": "before",
+      "iteration": 0,
+      "operation": "preview",
+      "elapsed_ms": 199.49815701693296,
+      "cpu_ms": 182.19399999999996,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 5.3
+    },
+    {
+      "arm": "before",
+      "iteration": 0,
+      "operation": "live",
+      "elapsed_ms": 194.52444900525734,
+      "cpu_ms": 180.83600000000024,
+      "prepare_and_load_ms": 188,
+      "host_busy_pct": 5.5
+    },
+    {
+      "arm": "after",
+      "iteration": 0,
+      "operation": "check",
+      "elapsed_ms": 183.31852304982021,
+      "cpu_ms": 174.98899999999958,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 5.7
+    },
+    {
+      "arm": "after",
+      "iteration": 0,
+      "operation": "preview",
+      "elapsed_ms": 194.1507020383142,
+      "cpu_ms": 175.4409999999998,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 5.1
+    },
+    {
+      "arm": "after",
+      "iteration": 0,
+      "operation": "live",
+      "elapsed_ms": 180.7352410396561,
+      "cpu_ms": 160.6140000000005,
+      "prepare_and_load_ms": 168,
+      "host_busy_pct": 5.2
+    },
+    {
+      "arm": "after",
+      "iteration": 1,
+      "operation": "check",
+      "elapsed_ms": 181.66515795746818,
+      "cpu_ms": 174.779,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 5.2
+    },
+    {
+      "arm": "after",
+      "iteration": 1,
+      "operation": "preview",
+      "elapsed_ms": 196.9083640142344,
+      "cpu_ms": 178.79300000000012,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 5.9
+    },
+    {
+      "arm": "after",
+      "iteration": 1,
+      "operation": "live",
+      "elapsed_ms": 177.6241310290061,
+      "cpu_ms": 150.66399999999976,
+      "prepare_and_load_ms": 170,
+      "host_busy_pct": 5.5
+    },
+    {
+      "arm": "before",
+      "iteration": 1,
+      "operation": "check",
+      "elapsed_ms": 311.5109520149417,
+      "cpu_ms": 303.02599999999984,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 5.1
+    },
+    {
+      "arm": "before",
+      "iteration": 1,
+      "operation": "preview",
+      "elapsed_ms": 196.9261370250024,
+      "cpu_ms": 179.02100000000019,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 4.9
+    },
+    {
+      "arm": "before",
+      "iteration": 1,
+      "operation": "live",
+      "elapsed_ms": 190.14051504200324,
+      "cpu_ms": 160.6770000000006,
+      "prepare_and_load_ms": 179,
+      "host_busy_pct": 4.5
+    },
+    {
+      "arm": "before",
+      "iteration": 2,
+      "operation": "check",
+      "elapsed_ms": 319.6611430030316,
+      "cpu_ms": 311.36600000000044,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 5.4
+    },
+    {
+      "arm": "before",
+      "iteration": 2,
+      "operation": "preview",
+      "elapsed_ms": 198.6001000041142,
+      "cpu_ms": 181.69999999999982,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 6.0
+    },
+    {
+      "arm": "before",
+      "iteration": 2,
+      "operation": "live",
+      "elapsed_ms": 197.10410403786227,
+      "cpu_ms": 180.8199999999997,
+      "prepare_and_load_ms": 187,
+      "host_busy_pct": 5.9
+    },
+    {
+      "arm": "after",
+      "iteration": 2,
+      "operation": "check",
+      "elapsed_ms": 182.58100899402052,
+      "cpu_ms": 175.0069999999996,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 5.2
+    },
+    {
+      "arm": "after",
+      "iteration": 2,
+      "operation": "preview",
+      "elapsed_ms": 193.95923102274537,
+      "cpu_ms": 176.7750000000001,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 5.7
+    },
+    {
+      "arm": "after",
+      "iteration": 2,
+      "operation": "live",
+      "elapsed_ms": 185.24996301857755,
+      "cpu_ms": 180.70000000000073,
+      "prepare_and_load_ms": 172,
+      "host_busy_pct": 5.5
+    },
+    {
+      "arm": "after",
+      "iteration": 3,
+      "operation": "check",
+      "elapsed_ms": 187.29103996884078,
+      "cpu_ms": 179.7560000000003,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 5.0
+    },
+    {
+      "arm": "after",
+      "iteration": 3,
+      "operation": "preview",
+      "elapsed_ms": 192.96289701014757,
+      "cpu_ms": 176.76499999999942,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 5.3
+    },
+    {
+      "arm": "after",
+      "iteration": 3,
+      "operation": "live",
+      "elapsed_ms": 185.79216703074053,
+      "cpu_ms": 150.6750000000011,
+      "prepare_and_load_ms": 173,
+      "host_busy_pct": 5.2
+    },
+    {
+      "arm": "before",
+      "iteration": 3,
+      "operation": "check",
+      "elapsed_ms": 322.33341300161555,
+      "cpu_ms": 314.9559999999992,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 5.2
+    },
+    {
+      "arm": "before",
+      "iteration": 3,
+      "operation": "preview",
+      "elapsed_ms": 198.448714974802,
+      "cpu_ms": 180.17399999999998,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 5.4
+    },
+    {
+      "arm": "before",
+      "iteration": 3,
+      "operation": "live",
+      "elapsed_ms": 196.52193295769393,
+      "cpu_ms": 170.67699999999968,
+      "prepare_and_load_ms": 193,
+      "host_busy_pct": 5.7
+    },
+    {
+      "arm": "before",
+      "iteration": 4,
+      "operation": "check",
+      "elapsed_ms": 324.81150701642036,
+      "cpu_ms": 316.4160000000011,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 4.4
+    },
+    {
+      "arm": "before",
+      "iteration": 4,
+      "operation": "preview",
+      "elapsed_ms": 197.99830298870802,
+      "cpu_ms": 180.41499999999905,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 5.6
+    },
+    {
+      "arm": "before",
+      "iteration": 4,
+      "operation": "live",
+      "elapsed_ms": 194.0559939830564,
+      "cpu_ms": 180.79800000000068,
+      "prepare_and_load_ms": 189,
+      "host_busy_pct": 4.9
+    },
+    {
+      "arm": "after",
+      "iteration": 4,
+      "operation": "check",
+      "elapsed_ms": 181.24517501564696,
+      "cpu_ms": 173.01500000000033,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 5.5
+    },
+    {
+      "arm": "after",
+      "iteration": 4,
+      "operation": "preview",
+      "elapsed_ms": 198.07596097234637,
+      "cpu_ms": 179.05000000000018,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 5.9
+    },
+    {
+      "arm": "after",
+      "iteration": 4,
+      "operation": "live",
+      "elapsed_ms": 187.18487897422165,
+      "cpu_ms": 150.67799999999988,
+      "prepare_and_load_ms": 171,
+      "host_busy_pct": 4.8
+    },
+    {
+      "arm": "after",
+      "iteration": 5,
+      "operation": "check",
+      "elapsed_ms": 181.04033794952556,
+      "cpu_ms": 172.7960000000012,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 5.4
+    },
+    {
+      "arm": "after",
+      "iteration": 5,
+      "operation": "preview",
+      "elapsed_ms": 197.13251700159162,
+      "cpu_ms": 178.47599999999966,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 5.0
+    },
+    {
+      "arm": "after",
+      "iteration": 5,
+      "operation": "live",
+      "elapsed_ms": 188.27917601447552,
+      "cpu_ms": 170.85599999999977,
+      "prepare_and_load_ms": 169,
+      "host_busy_pct": 4.9
+    },
+    {
+      "arm": "before",
+      "iteration": 5,
+      "operation": "check",
+      "elapsed_ms": 321.5710730291903,
+      "cpu_ms": 313.4959999999992,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 4.9
+    },
+    {
+      "arm": "before",
+      "iteration": 5,
+      "operation": "preview",
+      "elapsed_ms": 200.2086999709718,
+      "cpu_ms": 182.98400000000038,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 6.3
+    },
+    {
+      "arm": "before",
+      "iteration": 5,
+      "operation": "live",
+      "elapsed_ms": 195.2791849616915,
+      "cpu_ms": 180.81700000000092,
+      "prepare_and_load_ms": 189,
+      "host_busy_pct": 5.8
+    },
+    {
+      "arm": "before",
+      "iteration": 6,
+      "operation": "check",
+      "elapsed_ms": 321.11970899859443,
+      "cpu_ms": 311.880000000001,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 4.7
+    },
+    {
+      "arm": "before",
+      "iteration": 6,
+      "operation": "preview",
+      "elapsed_ms": 204.0634150034748,
+      "cpu_ms": 185.77099999999973,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 5.3
+    },
+    {
+      "arm": "before",
+      "iteration": 6,
+      "operation": "live",
+      "elapsed_ms": 192.893486993853,
+      "cpu_ms": 160.8159999999989,
+      "prepare_and_load_ms": 182,
+      "host_busy_pct": 5.4
+    },
+    {
+      "arm": "after",
+      "iteration": 6,
+      "operation": "check",
+      "elapsed_ms": 185.68757903994992,
+      "cpu_ms": 177.13800000000083,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 6.2
+    },
+    {
+      "arm": "after",
+      "iteration": 6,
+      "operation": "preview",
+      "elapsed_ms": 197.54531694343314,
+      "cpu_ms": 179.66100000000006,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 4.9
+    },
+    {
+      "arm": "after",
+      "iteration": 6,
+      "operation": "live",
+      "elapsed_ms": 174.98893197625875,
+      "cpu_ms": 150.79599999999846,
+      "prepare_and_load_ms": 168,
+      "host_busy_pct": 5.5
+    },
+    {
+      "arm": "after",
+      "iteration": 7,
+      "operation": "check",
+      "elapsed_ms": 189.09977801376954,
+      "cpu_ms": 181.92300000000068,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 11.1
+    },
+    {
+      "arm": "after",
+      "iteration": 7,
+      "operation": "preview",
+      "elapsed_ms": 196.1703390115872,
+      "cpu_ms": 177.70899999999983,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 5.6
+    },
+    {
+      "arm": "after",
+      "iteration": 7,
+      "operation": "live",
+      "elapsed_ms": 174.4046779931523,
+      "cpu_ms": 140.6170000000002,
+      "prepare_and_load_ms": 167,
+      "host_busy_pct": 6.0
+    },
+    {
+      "arm": "before",
+      "iteration": 7,
+      "operation": "check",
+      "elapsed_ms": 319.3110220017843,
+      "cpu_ms": 311.2580000000007,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 4.7
+    },
+    {
+      "arm": "before",
+      "iteration": 7,
+      "operation": "preview",
+      "elapsed_ms": 197.0510430401191,
+      "cpu_ms": 178.64400000000023,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 5.6
+    },
+    {
+      "arm": "before",
+      "iteration": 7,
+      "operation": "live",
+      "elapsed_ms": 195.1944450265728,
+      "cpu_ms": 170.73500000000058,
+      "prepare_and_load_ms": 183,
+      "host_busy_pct": 4.2
+    },
+    {
+      "arm": "before",
+      "iteration": 8,
+      "operation": "check",
+      "elapsed_ms": 325.7087519741617,
+      "cpu_ms": 317.387999999999,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 4.6
+    },
+    {
+      "arm": "before",
+      "iteration": 8,
+      "operation": "preview",
+      "elapsed_ms": 201.64719899185002,
+      "cpu_ms": 184.39799999999923,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 5.6
+    },
+    {
+      "arm": "before",
+      "iteration": 8,
+      "operation": "live",
+      "elapsed_ms": 199.11178795155138,
+      "cpu_ms": 170.87500000000182,
+      "prepare_and_load_ms": 192,
+      "host_busy_pct": 5.4
+    },
+    {
+      "arm": "after",
+      "iteration": 8,
+      "operation": "check",
+      "elapsed_ms": 183.48777201026678,
+      "cpu_ms": 176.7469999999994,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 5.5
+    },
+    {
+      "arm": "after",
+      "iteration": 8,
+      "operation": "preview",
+      "elapsed_ms": 196.30935101304203,
+      "cpu_ms": 178.48899999999958,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 5.4
+    },
+    {
+      "arm": "after",
+      "iteration": 8,
+      "operation": "live",
+      "elapsed_ms": 179.4946569716558,
+      "cpu_ms": 150.8140000000003,
+      "prepare_and_load_ms": 166,
+      "host_busy_pct": 6.2
+    },
+    {
+      "arm": "after",
+      "iteration": 9,
+      "operation": "check",
+      "elapsed_ms": 181.01802503224462,
+      "cpu_ms": 174.01499999999942,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 5.7
+    },
+    {
+      "arm": "after",
+      "iteration": 9,
+      "operation": "preview",
+      "elapsed_ms": 200.48993203090504,
+      "cpu_ms": 182.56700000000092,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 7.8
+    },
+    {
+      "arm": "after",
+      "iteration": 9,
+      "operation": "live",
+      "elapsed_ms": 183.17623401526362,
+      "cpu_ms": 160.82699999999932,
+      "prepare_and_load_ms": 171,
+      "host_busy_pct": 5.7
+    },
+    {
+      "arm": "before",
+      "iteration": 9,
+      "operation": "check",
+      "elapsed_ms": 323.15352297155187,
+      "cpu_ms": 314.2019999999993,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 8.7
+    },
+    {
+      "arm": "before",
+      "iteration": 9,
+      "operation": "preview",
+      "elapsed_ms": 202.33088097302243,
+      "cpu_ms": 185.11599999999999,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 6.5
+    },
+    {
+      "arm": "before",
+      "iteration": 9,
+      "operation": "live",
+      "elapsed_ms": 198.61815398326144,
+      "cpu_ms": 170.84500000000116,
+      "prepare_and_load_ms": 188,
+      "host_busy_pct": 4.7
+    },
+    {
+      "arm": "before",
+      "iteration": 10,
+      "operation": "check",
+      "elapsed_ms": 323.4124819864519,
+      "cpu_ms": 315.6759999999995,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 5.5
+    },
+    {
+      "arm": "before",
+      "iteration": 10,
+      "operation": "preview",
+      "elapsed_ms": 202.8855390381068,
+      "cpu_ms": 184.9459999999999,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 5.7
+    },
+    {
+      "arm": "before",
+      "iteration": 10,
+      "operation": "live",
+      "elapsed_ms": 204.55987297464162,
+      "cpu_ms": 180.84200000000055,
+      "prepare_and_load_ms": 193,
+      "host_busy_pct": 5.0
+    },
+    {
+      "arm": "after",
+      "iteration": 10,
+      "operation": "check",
+      "elapsed_ms": 182.1874050074257,
+      "cpu_ms": 174.8739999999998,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 5.8
+    },
+    {
+      "arm": "after",
+      "iteration": 10,
+      "operation": "preview",
+      "elapsed_ms": 196.4278849773109,
+      "cpu_ms": 179.3839999999982,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 5.4
+    },
+    {
+      "arm": "after",
+      "iteration": 10,
+      "operation": "live",
+      "elapsed_ms": 185.2520770044066,
+      "cpu_ms": 170.62000000000262,
+      "prepare_and_load_ms": 172,
+      "host_busy_pct": 6.1
+    },
+    {
+      "arm": "after",
+      "iteration": 11,
+      "operation": "check",
+      "elapsed_ms": 186.30083900643513,
+      "cpu_ms": 178.29899999999907,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 6.0
+    },
+    {
+      "arm": "after",
+      "iteration": 11,
+      "operation": "preview",
+      "elapsed_ms": 195.79895702190697,
+      "cpu_ms": 178.5530000000017,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 5.4
+    },
+    {
+      "arm": "after",
+      "iteration": 11,
+      "operation": "live",
+      "elapsed_ms": 182.83827503910288,
+      "cpu_ms": 150.70100000000093,
+      "prepare_and_load_ms": 167,
+      "host_busy_pct": 5.5
+    },
+    {
+      "arm": "before",
+      "iteration": 11,
+      "operation": "check",
+      "elapsed_ms": 310.8704909682274,
+      "cpu_ms": 303.4410000000007,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 4.7
+    },
+    {
+      "arm": "before",
+      "iteration": 11,
+      "operation": "preview",
+      "elapsed_ms": 197.5487339659594,
+      "cpu_ms": 179.86399999999958,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 5.4
+    },
+    {
+      "arm": "before",
+      "iteration": 11,
+      "operation": "live",
+      "elapsed_ms": 195.1454320224002,
+      "cpu_ms": 150.6820000000007,
+      "prepare_and_load_ms": 185,
+      "host_busy_pct": 5.5
+    },
+    {
+      "arm": "before",
+      "iteration": 12,
+      "operation": "check",
+      "elapsed_ms": 320.373969967477,
+      "cpu_ms": 311.3580000000002,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 5.0
+    },
+    {
+      "arm": "before",
+      "iteration": 12,
+      "operation": "preview",
+      "elapsed_ms": 199.50284698279575,
+      "cpu_ms": 182.08699999999953,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 5.7
+    },
+    {
+      "arm": "before",
+      "iteration": 12,
+      "operation": "live",
+      "elapsed_ms": 194.00344497989863,
+      "cpu_ms": 180.6959999999999,
+      "prepare_and_load_ms": 185,
+      "host_busy_pct": 5.7
+    },
+    {
+      "arm": "after",
+      "iteration": 12,
+      "operation": "check",
+      "elapsed_ms": 184.15902100969106,
+      "cpu_ms": 176.96099999999933,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 5.4
+    },
+    {
+      "arm": "after",
+      "iteration": 12,
+      "operation": "preview",
+      "elapsed_ms": 206.19540294865146,
+      "cpu_ms": 187.90600000000086,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 7.6
+    },
+    {
+      "arm": "after",
+      "iteration": 12,
+      "operation": "live",
+      "elapsed_ms": 185.7620200025849,
+      "cpu_ms": 150.64600000000064,
+      "prepare_and_load_ms": 175,
+      "host_busy_pct": 5.7
+    },
+    {
+      "arm": "after",
+      "iteration": 13,
+      "operation": "check",
+      "elapsed_ms": 182.55245400359854,
+      "cpu_ms": 174.85800000000017,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 5.5
+    },
+    {
+      "arm": "after",
+      "iteration": 13,
+      "operation": "preview",
+      "elapsed_ms": 196.61384698702022,
+      "cpu_ms": 178.67499999999927,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 5.2
+    },
+    {
+      "arm": "after",
+      "iteration": 13,
+      "operation": "live",
+      "elapsed_ms": 183.5914679686539,
+      "cpu_ms": 150.62999999999738,
+      "prepare_and_load_ms": 173,
+      "host_busy_pct": 5.2
+    },
+    {
+      "arm": "before",
+      "iteration": 13,
+      "operation": "check",
+      "elapsed_ms": 317.98846303718165,
+      "cpu_ms": 309.2479999999978,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 4.9
+    },
+    {
+      "arm": "before",
+      "iteration": 13,
+      "operation": "preview",
+      "elapsed_ms": 199.1028700140305,
+      "cpu_ms": 181.9459999999999,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 5.3
+    },
+    {
+      "arm": "before",
+      "iteration": 13,
+      "operation": "live",
+      "elapsed_ms": 199.29703697562218,
+      "cpu_ms": 180.67700000000332,
+      "prepare_and_load_ms": 189,
+      "host_busy_pct": 4.6
+    },
+    {
+      "arm": "before",
+      "iteration": 14,
+      "operation": "check",
+      "elapsed_ms": 321.6302050277591,
+      "cpu_ms": 313.4120000000021,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 4.9
+    },
+    {
+      "arm": "before",
+      "iteration": 14,
+      "operation": "preview",
+      "elapsed_ms": 200.95312799094245,
+      "cpu_ms": 183.47199999999975,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 5.8
+    },
+    {
+      "arm": "before",
+      "iteration": 14,
+      "operation": "live",
+      "elapsed_ms": 201.73035596963018,
+      "cpu_ms": 170.72400000000198,
+      "prepare_and_load_ms": 191,
+      "host_busy_pct": 8.4
+    },
+    {
+      "arm": "after",
+      "iteration": 14,
+      "operation": "check",
+      "elapsed_ms": 181.11530900932848,
+      "cpu_ms": 174.14300000000003,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 7.4
+    },
+    {
+      "arm": "after",
+      "iteration": 14,
+      "operation": "preview",
+      "elapsed_ms": 193.94326995825395,
+      "cpu_ms": 175.75900000000001,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 5.4
+    },
+    {
+      "arm": "after",
+      "iteration": 14,
+      "operation": "live",
+      "elapsed_ms": 186.32871098816395,
+      "cpu_ms": 150.68300000000454,
+      "prepare_and_load_ms": 171,
+      "host_busy_pct": 5.0
+    },
+    {
+      "arm": "after",
+      "iteration": 15,
+      "operation": "check",
+      "elapsed_ms": 186.10264401650056,
+      "cpu_ms": 177.14900000000125,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 5.9
+    },
+    {
+      "arm": "after",
+      "iteration": 15,
+      "operation": "preview",
+      "elapsed_ms": 194.1915699862875,
+      "cpu_ms": 176.96500000000015,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 5.1
+    },
+    {
+      "arm": "after",
+      "iteration": 15,
+      "operation": "live",
+      "elapsed_ms": 185.26169401593506,
+      "cpu_ms": 160.72499999999854,
+      "prepare_and_load_ms": 170,
+      "host_busy_pct": 5.5
+    },
+    {
+      "arm": "before",
+      "iteration": 15,
+      "operation": "check",
+      "elapsed_ms": 313.8844670029357,
+      "cpu_ms": 305.22500000000036,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 4.9
+    },
+    {
+      "arm": "before",
+      "iteration": 15,
+      "operation": "preview",
+      "elapsed_ms": 205.40116197662428,
+      "cpu_ms": 186.85999999999876,
+      "prepare_and_load_ms": null,
+      "host_busy_pct": 5.4
+    },
+    {
+      "arm": "before",
+      "iteration": 15,
+      "operation": "live",
+      "elapsed_ms": 201.90458500292152,
+      "cpu_ms": 170.82099999999627,
+      "prepare_and_load_ms": 186,
+      "host_busy_pct": 6.1
+    }
+  ]
+}

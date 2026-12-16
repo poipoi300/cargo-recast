@@ -1,0 +1,112 @@
+{
+  "platform": "Linux x86-64",
+  "toolchain": "1.98.1",
+  "stress": {
+    "binary_sha256": "2b540edc2814340c3220fbfbe6b5af9247f278155319e940f019f97d64264c45",
+    "title_changes": 512,
+    "rejected_unknown_names": 64,
+    "samples": [
+      {
+        "revision": 0,
+        "watcher_rss_kib": 6872,
+        "app_rss_kib": 5088,
+        "file_count": 12,
+        "session_bytes": 846667,
+        "status_bytes": 219,
+        "stderr_bytes": 79
+      },
+      {
+        "revision": 64,
+        "watcher_rss_kib": 7188,
+        "app_rss_kib": 6332,
+        "file_count": 12,
+        "session_bytes": 846703,
+        "status_bytes": 234,
+        "stderr_bytes": 79
+      },
+      {
+        "revision": 128,
+        "watcher_rss_kib": 7232,
+        "app_rss_kib": 7480,
+        "file_count": 12,
+        "session_bytes": 846706,
+        "status_bytes": 235,
+        "stderr_bytes": 79
+      },
+      {
+        "revision": 192,
+        "watcher_rss_kib": 7240,
+        "app_rss_kib": 8624,
+        "file_count": 12,
+        "session_bytes": 846706,
+        "status_bytes": 235,
+        "stderr_bytes": 79
+      },
+      {
+        "revision": 256,
+        "watcher_rss_kib": 7240,
+        "app_rss_kib": 9804,
+        "file_count": 12,
+        "session_bytes": 846706,
+        "status_bytes": 235,
+        "stderr_bytes": 79
+      },
+      {
+        "revision": 320,
+        "watcher_rss_kib": 7240,
+        "app_rss_kib": 10940,
+        "file_count": 12,
+        "session_bytes": 846706,
+        "status_bytes": 235,
+        "stderr_bytes": 79
+      },
+      {
+        "revision": 384,
+        "watcher_rss_kib": 7240,
+        "app_rss_kib": 12080,
+        "file_count": 12,
+        "session_bytes": 846706,
+        "status_bytes": 235,
+        "stderr_bytes": 79
+      },
+      {
+        "revision": 448,
+        "watcher_rss_kib": 7240,
+        "app_rss_kib": 13216,
+        "file_count": 12,
+        "session_bytes": 846706,
+        "status_bytes": 235,
+        "stderr_bytes": 79
+      },
+      {
+        "revision": 512,
+        "watcher_rss_kib": 7256,
+        "app_rss_kib": 14432,
+        "file_count": 12,
+        "session_bytes": 846706,
+        "status_bytes": 235,
+        "stderr_bytes": 79
+      }
+    ],
+    "limit_kept_serving": true,
+    "cleanup": true
+  },
+  "idle": {
+    "binary_sha256": "2b540edc2814340c3220fbfbe6b5af9247f278155319e940f019f97d64264c45",
+    "ready_functions": 8008,
+    "processes": {
+      "watcher": {
+        "seconds": 25.004322148975916,
+        "cpu_ms": 20.0,
+        "rss_kib": 26064
+      },
+      "dashboard": {
+        "seconds": 25.004322148975916,
+        "cpu_ms": 40.0,
+        "rss_kib": 11084
+      }
+    },
+    "session_bytes": 22094925,
+    "session_files_changed": false
+  }
+}

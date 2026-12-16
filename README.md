@@ -228,8 +228,12 @@ can still use fresh previews.
 
 ## Performance and verification
 
-[Measurements](docs/performance.md) include time to the first changed output,
-CPU accounting, isolated previews, raw samples and the reproducible harness.
+In the [dashboard measurements](docs/performance.md), a label change
+appeared in a median of 40 ms. With 8,000 extra functions in a separate
+module it took 48 ms. In the same file it took 196 ms. These are warm
+edits on one Linux machine. The report includes CPU use, checkpoint
+previews, Git updates, session growth, raw samples and the harness.
+
 For contributor checks, see [AGENTS.md](AGENTS.md).
 
 ## License
