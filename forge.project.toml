@@ -1,0 +1,147 @@
+schema = 1
+
+[project]
+name = "Cargo Recast"
+id = "cargo-recast"
+summary = "Hot reload Rust functions and keep application state as files or Git revisions change."
+kind = "cli"
+languages = ["rust"]
+tags = ["development", "rust"]
+default_branch = "main"
+docs = "README.md"
+
+[forge]
+template_revision = "1f1ed04c45f5e061525730bb9451f56674141169"
+
+[v1]
+source = "github-milestone"
+github_milestone = "V1"
+
+[requirements]
+required = ["cargo", "rustc", "git", "uv"]
+
+[[checks]]
+id = "trailing-whitespace"
+label = "Remove trailing whitespace"
+stage = "commit"
+argv = ["uv", "run", "--locked", "pre-commit", "run", "trailing-whitespace", "--hook-stage", "pre-commit", "--all-files"]
+
+[[checks]]
+id = "end-of-file-fixer"
+label = "File endings"
+stage = "commit"
+argv = ["uv", "run", "--locked", "pre-commit", "run", "end-of-file-fixer", "--hook-stage", "pre-commit", "--all-files"]
+
+[[checks]]
+id = "check-merge-conflict"
+label = "Merge conflict markers"
+stage = "commit"
+argv = ["uv", "run", "--locked", "pre-commit", "run", "check-merge-conflict", "--hook-stage", "pre-commit", "--all-files"]
+
+[[checks]]
+id = "check-case-conflict"
+label = "Case conflicts"
+stage = "commit"
+argv = ["uv", "run", "--locked", "pre-commit", "run", "check-case-conflict", "--hook-stage", "pre-commit", "--all-files"]
+
+[[checks]]
+id = "check-added-large-files"
+label = "Large files"
+stage = "commit"
+argv = ["uv", "run", "--locked", "pre-commit", "run", "check-added-large-files", "--hook-stage", "pre-commit", "--all-files"]
+
+[[checks]]
+id = "check-yaml"
+label = "Validate YAML"
+stage = "commit"
+argv = ["uv", "run", "--locked", "pre-commit", "run", "check-yaml", "--hook-stage", "pre-commit", "--all-files"]
+
+[[checks]]
+id = "check-toml"
+label = "Validate TOML"
+stage = "commit"
+argv = ["uv", "run", "--locked", "pre-commit", "run", "check-toml", "--hook-stage", "pre-commit", "--all-files"]
+
+[[checks]]
+id = "check-json"
+label = "Validate JSON"
+stage = "commit"
+argv = ["uv", "run", "--locked", "pre-commit", "run", "check-json", "--hook-stage", "pre-commit", "--all-files"]
+
+[[checks]]
+id = "debug-statements"
+label = "Python debug statements"
+stage = "commit"
+argv = ["uv", "run", "--locked", "pre-commit", "run", "debug-statements", "--hook-stage", "pre-commit", "--all-files"]
+
+[[checks]]
+id = "detect-private-key"
+label = "Private keys"
+stage = "commit"
+argv = ["uv", "run", "--locked", "pre-commit", "run", "detect-private-key", "--hook-stage", "pre-commit", "--all-files"]
+
+[[checks]]
+id = "no-todo"
+label = "Untracked work"
+stage = "commit"
+argv = ["uv", "run", "--locked", "pre-commit", "run", "no-todo", "--hook-stage", "pre-commit", "--all-files"]
+
+[[checks]]
+id = "gitleaks"
+label = "Gitleaks"
+stage = "push"
+argv = ["uv", "run", "--locked", "pre-commit", "run", "gitleaks", "--hook-stage", "pre-push", "--all-files"]
+
+[[checks]]
+id = "osv-scanner"
+label = "OSV-Scanner"
+stage = "push"
+argv = ["uv", "run", "--locked", "pre-commit", "run", "osv-scanner", "--hook-stage", "pre-push", "--all-files"]
+
+[[checks]]
+id = "semgrep"
+label = "Semgrep"
+stage = "push"
+argv = ["uv", "run", "--locked", "pre-commit", "run", "semgrep", "--hook-stage", "pre-push", "--all-files"]
+
+[[checks]]
+id = "tests-and-diff-coverage"
+label = "Workspace tests and diff coverage"
+stage = "push"
+argv = ["uv", "run", "--locked", "pre-commit", "run", "tests-and-diff-coverage", "--hook-stage", "pre-push", "--all-files"]
+
+[[checks]]
+id = "cargo-fmt"
+label = "Check formatting"
+stage = "commit"
+argv = ["uv", "run", "--locked", "pre-commit", "run", "cargo-fmt", "--hook-stage", "pre-commit", "--all-files"]
+
+[[checks]]
+id = "cargo-clippy"
+label = "Lint all Rust targets"
+stage = "commit"
+argv = ["uv", "run", "--locked", "pre-commit", "run", "cargo-clippy", "--hook-stage", "pre-commit", "--all-files"]
+
+[[checks]]
+id = "gate-registry"
+label = "Check the registry and crate boundaries"
+stage = "commit"
+argv = ["uv", "run", "--locked", "pre-commit", "run", "gate-registry", "--hook-stage", "pre-commit", "--all-files"]
+
+[[checks]]
+id = "cargo-deny"
+label = "Check the dependency policy"
+stage = "push"
+argv = ["uv", "run", "--locked", "pre-commit", "run", "cargo-deny", "--hook-stage", "pre-push", "--all-files"]
+
+[[checks]]
+id = "workspace-build"
+label = "Build the workspace"
+stage = "push"
+argv = ["uv", "run", "--locked", "pre-commit", "run", "workspace-build", "--hook-stage", "pre-push", "--all-files"]
+
+[[checks]]
+id = "doc-tests"
+label = "Run documentation tests"
+stage = "push"
+argv = ["uv", "run", "--locked", "pre-commit", "run", "doc-tests", "--hook-stage", "pre-push", "--all-files"]

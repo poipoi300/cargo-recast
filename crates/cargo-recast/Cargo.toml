@@ -1,0 +1,22 @@
+[package]
+name = "cargo-recast"
+description = "Live Rust function updates for a running Cargo binary"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+ctrlc.workspace = true
+libloading.workspace = true
+notify.workspace = true
+recast-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true

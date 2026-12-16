@@ -1,0 +1,11 @@
+[package]
+name = "recast-state"
+description = "Keep navigation and field state across changes to a component tree"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true

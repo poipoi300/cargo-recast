@@ -1,0 +1,8 @@
+/target/
+.venv/
+__pycache__/
+*.profraw
+*.profdata
+.coverage*
+**/target/
+.pytest_cache/

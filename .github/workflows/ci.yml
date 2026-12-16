@@ -1,0 +1,12 @@
+name: CI
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  gates:
+    uses: poipoi300/forge/.github/workflows/gates.yml@1f1ed04c45f5e061525730bb9451f56674141169
+    with:
+      rust: true
+      scanners: true
+      cargo-tools: cargo-nextest@0.9.151,cargo-llvm-cov@0.9.1,cargo-deny@0.22.3
+      uv-version: "0.13.15"

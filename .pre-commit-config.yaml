@@ -1,0 +1,63 @@
+default_install_hook_types: [pre-commit, pre-push]
+default_stages: [pre-commit]
+repos:
+  - repo: https://github.com/poipoi300/forge
+    rev: 1f1ed04c45f5e061525730bb9451f56674141169
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-merge-conflict
+      - id: check-case-conflict
+      - id: check-added-large-files
+      - id: check-yaml
+      - id: check-toml
+      - id: check-json
+      - id: debug-statements
+      - id: detect-private-key
+      - id: no-todo
+      - id: gitleaks
+      - id: osv-scanner
+      - id: semgrep
+      - id: tests-and-diff-coverage
+        args: [--rust]
+  - repo: local
+    hooks:
+      - id: cargo-fmt
+        name: Check formatting
+        entry: cargo fmt --all --check
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: cargo-clippy
+        name: Lint all Rust targets
+        entry: cargo clippy --workspace --all-targets --locked -- -D warnings
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: gate-registry
+        name: Check the registry and crate boundaries
+        entry: uv run --locked python tools/contracts.py
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: cargo-deny
+        name: Check the dependency policy
+        entry: cargo deny --locked check
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
+      - id: workspace-build
+        name: Build the workspace
+        entry: cargo build --locked --workspace
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
+      - id: doc-tests
+        name: Run documentation tests
+        entry: cargo test --doc --locked --workspace
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
