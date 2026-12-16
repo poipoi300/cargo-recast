@@ -106,7 +106,11 @@ fn diagnostics_give_the_original_location() {
         .err()
         .unwrap()
         .to_string();
-    assert!(message.contains("src/cell.rs:2:"), "{message}");
+    let file = Path::new("src").join("cell.rs");
+    assert!(
+        message.starts_with(&format!("{}:2:", file.display())),
+        "{message}"
+    );
     let missing = parse("mod missing; fn main(){}", "")
         .err()
         .unwrap()
