@@ -21,6 +21,9 @@ def check_gates():
     assert rev == manifest["forge"]["template_revision"]
     assert ci["uses"] == f"poipoi300/forge/.github/workflows/gates.yml@{rev}"
     assert ci["with"]["rust"] and ci["with"]["scanners"]
+    # install-action falls back to cargo-binstall for cargo-deny on Windows, and
+    # that installer needs unzip, which the Git Bash on the runner lacks.
+    assert "unzip" in ci["with"]["choco-packages"].split()
     hooks = public["hooks"] + local["hooks"]
     registry = {item["id"]: item for item in manifest["checks"]}
     assert len(hooks) == len(registry) == len(manifest["checks"])

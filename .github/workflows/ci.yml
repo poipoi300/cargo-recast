@@ -8,5 +8,6 @@ jobs:
     with:
       rust: true
       scanners: true
+      choco-packages: unzip --version=6.0.0.20250209
       cargo-tools: cargo-nextest@0.9.151,cargo-llvm-cov@0.9.1,cargo-deny@0.22.3
       uv-version: "0.13.15"
