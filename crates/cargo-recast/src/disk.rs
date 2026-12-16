@@ -22,8 +22,29 @@ pub fn write(path: &Path, data: &impl Serialize) -> Result<()> {
         serde_json::to_writer(&mut writer, data)?;
         writer.flush()?;
     }
-    staged.persist(path)?;
+    persist(staged, path)?;
     Ok(())
+}
+
+pub fn persist(mut staged: NamedTempFile, path: &Path) -> Result<File> {
+    // On Windows a reader can temporarily deny delete sharing. Retry the
+    // same atomic rename without removing the last complete report.
+    let mut delays = [2, 4, 8, 16, 32, 64].into_iter();
+    loop {
+        let error = match staged.persist(path) {
+            Ok(file) => return Ok(file),
+            Err(error) => error,
+        };
+        if cfg!(windows)
+            && matches!(error.error.raw_os_error(), Some(5 | 32 | 33))
+            && let Some(ms) = delays.next()
+        {
+            staged = error.file;
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        } else {
+            return Err(error.error).with_context(|| format!("publish {}", path.display()));
+        }
+    }
 }
 
 pub fn bounded(message: &str, limit: usize) -> String {
@@ -171,5 +192,51 @@ mod tests {
         assert_eq!(read::<usize>(&path).unwrap(), 5);
         assert_eq!(bounded("ミラー", 2), "ミラ…");
         assert_eq!(bounded("a", 1), "a");
+    }
+
+    #[test]
+    fn a_persistent_publish_error_keeps_the_destination_and_drops_the_tempfile() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("status.json");
+        fs::create_dir(&path).unwrap();
+        let marker = path.join("original");
+        fs::write(&marker, b"intact").unwrap();
+        let error = write(&path, &42).unwrap_err();
+        assert!(error.to_string().contains("status.json"), "{error}");
+        assert_eq!(fs::read(marker).unwrap(), b"intact");
+        assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_reader_can_briefly_block_replacing_a_report() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("status.json");
+        write(&path, &41).unwrap();
+        let reader = File::options()
+            .read(true)
+            .share_mode(1)
+            .open(&path)
+            .unwrap();
+        let denied = NamedTempFile::new_in(dir.path())
+            .unwrap()
+            .persist(&path)
+            .unwrap_err();
+        assert!(
+            matches!(denied.error.raw_os_error(), Some(5 | 32 | 33)),
+            "{denied}"
+        );
+        drop(denied);
+        assert_eq!(read::<u32>(&path).unwrap(), 41);
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                drop(reader);
+            });
+            write(&path, &42).unwrap();
+        });
+        assert_eq!(read::<u32>(&path).unwrap(), 42);
+        assert_eq!(dir.path().read_dir().unwrap().count(), 1);
     }
 }

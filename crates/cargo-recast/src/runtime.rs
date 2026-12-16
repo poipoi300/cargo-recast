@@ -152,7 +152,7 @@ pub fn run() -> Result<Option<bool>> {
         // disappears without requiring another successful disk write.
         let marker = tempfile::NamedTempFile::new_in(dir)?;
         marker.as_file().try_lock()?;
-        let listener = marker.persist(dir.join("listener"))?;
+        let listener = disk::persist(marker, &dir.join("listener"))?;
         thread::spawn(move || {
             if let Err(e) = listen(&directory) {
                 eprintln!("recast: {e:#}");
