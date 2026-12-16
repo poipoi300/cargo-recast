@@ -1,0 +1,147 @@
+//! The session is private to the running project. Readers open a complete
+//! snapshot or the previous one, even when a build and a check overlap.
+use anyhow::{Context, Result, ensure};
+use serde::{Serialize, de::DeserializeOwned};
+use std::{
+    fs::{self, File},
+    path::{Path, PathBuf},
+};
+use tempfile::{NamedTempFile, TempDir};
+
+pub fn read<T: DeserializeOwned>(path: &Path) -> Result<T> {
+    Ok(serde_json::from_slice(
+        &fs::read(path).with_context(|| format!("open {}", path.display()))?,
+    )?)
+}
+
+pub fn write(path: &Path, data: &impl Serialize) -> Result<()> {
+    let mut staged = NamedTempFile::new_in(path.parent().context("no session directory")?)?;
+    serde_json::to_writer(staged.as_file_mut(), data)?;
+    staged.persist(path)?;
+    Ok(())
+}
+
+pub fn bounded(message: &str, limit: usize) -> String {
+    let mut chars = message.chars();
+    let mut short: String = chars.by_ref().take(limit).collect();
+    if chars.next().is_some() {
+        short.push('…')
+    }
+    short
+}
+
+pub struct Session {
+    pub dir: TempDir,
+    _lock: Exclusive,
+}
+
+struct Exclusive(File);
+
+impl Drop for Exclusive {
+    fn drop(&mut self) {
+        // A concurrently spawned child may still hold a duplicate until exec.
+        let _ = self.0.unlock();
+    }
+}
+
+impl Session {
+    pub fn create(base: &Path) -> Result<Self> {
+        fs::create_dir_all(base)?;
+        let lock = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(base.join("live"))?;
+        lock.try_lock()
+            .context("a Recast session already owns this project. Try cargo recast status")?;
+        let pointer = base.join("current");
+        let old: String = if pointer.is_file() {
+            read(&pointer)?
+        } else {
+            String::new()
+        };
+        if !old.is_empty()
+            && let Ok(path) = owned(base, &old)
+            && path.is_dir()
+        {
+            fs::remove_dir_all(path)?;
+        }
+        let mut scratch = tempfile::Builder::new();
+        scratch.prefix("session-");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            scratch.permissions(fs::Permissions::from_mode(0o700));
+        }
+        let dir = scratch.tempdir_in(base)?;
+        write(&pointer, &dir.path().file_name().unwrap().to_string_lossy())?;
+        Ok(Self {
+            dir,
+            _lock: Exclusive(lock),
+        })
+    }
+
+    pub fn active(base: &Path) -> Result<PathBuf> {
+        let lock = File::open(base.join("live"))
+            .context("no session. Start cargo recast in the main checkout")?;
+        match lock.try_lock_shared() {
+            Err(std::fs::TryLockError::WouldBlock) => {}
+            Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
+            Ok(()) => anyhow::bail!("session stopped. Start cargo recast in the main checkout"),
+        }
+        owned(base, &read::<String>(&base.join("current"))?)
+    }
+}
+
+fn owned(base: &Path, name: &str) -> Result<PathBuf> {
+    ensure!(
+        name.starts_with("session-") && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'),
+        "session is still starting"
+    );
+    Ok(base.join(name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn lock_excludes_other_writers_and_cleanup_is_scoped() {
+        let temp = TempDir::new().unwrap();
+        let base = temp.path();
+        assert!(Session::active(base).is_err());
+        let first = Session::create(base).unwrap();
+        assert_eq!(Session::active(base).unwrap(), first.dir.path());
+        assert!(Session::create(base).is_err());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                first.dir.path().metadata().unwrap().permissions().mode() & 0o077,
+                0
+            );
+        }
+        let stale = first.dir.keep();
+        drop(first._lock);
+        assert!(Session::active(base).is_err());
+        let second = Session::create(base).unwrap();
+        assert!(!stale.exists());
+        let current = second.dir.path().to_owned();
+        drop(second);
+        assert!(!current.exists());
+        for invalid in ["", "foo", "session-../xyz", "session-thing\\other"] {
+            assert!(owned(base, invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn atomically_replace_and_limit_output() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("message");
+        write(&path, &4).unwrap();
+        write(&path, &5).unwrap();
+        assert_eq!(read::<usize>(&path).unwrap(), 5);
+        assert_eq!(bounded("ミラー", 2), "ミラ…");
+        assert_eq!(bounded("a", 1), "a");
+    }
+}
