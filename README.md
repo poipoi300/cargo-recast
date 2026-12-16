@@ -1,14 +1,187 @@
 # Cargo Recast
 
-Edit Rust functions while your application is running. Recast is a development tool for trusted local projects.
+Edit a Rust function while your application is running. On the next call,
+the new code sees the same world, player position, open menu and form values.
+A compiler error leaves the previous revision running.
 
-## Setup
+Recast is an experimental development tool for **trusted local Cargo
+binaries**. It needs no annotations or new dependencies for ordinary function
+edits. Normal builds keep using the original source.
 
-Use the Rust toolchain pinned in this repository. Run `cargo build --workspace --locked` to build from source.
+## Try it
 
-## Run
+Install from Git with Rust 1.98 or later.
 
-See [AGENTS.md](AGENTS.md) for the verification commands.
+```sh
+cargo install --locked --git https://github.com/poipoi300/cargo-recast cargo-recast
+```
+
+Run from your Cargo project. For a workspace, select the package and binary.
+
+```sh
+cargo recast --locked
+cargo recast --locked -p my-app --bin my-app -- --app-argument
+```
+
+To try the included demo, start in [examples/dashboard](examples/dashboard)
+and run `cargo recast --locked`. Enter `walk 9` and `volume 81`. Edit
+[view.rs](examples/dashboard/src/view.rs) while the program runs.
+
+1. Change `"Sound"` to `"Studio"`. The label changes in place.
+2. Remove `"settings/audio/device",` from `pages()`. The selection moves
+   up to `settings/audio`. Position 49 and volume 81 stay put.
+3. Replace the title string with an undefined variable. In another terminal,
+   run `cargo recast status` to find the error. Fix the edit and save again.
+4. Run `cargo recast preview --from-live -- "walk 2"`. The preview shows
+   position 51 and exits. Enter `walk 1` in the live app to see 50.
+
+Enter `quit` to finish the demo. To build the tool locally instead, run
+`cargo build --release --workspace --locked` in this repository and use the
+`cargo-recast` executable from the release directory.
+
+## One running app, several worktrees
+
+Run `cargo recast init` once to append the [agent handoff](crates/cargo-recast/instructions.md)
+to your project's `AGENTS.md`. This is optional. It doesn't install Git hooks.
+
+In a clean checkout of the local branch you want to use, start one watcher.
+
+```sh
+cargo recast --locked --bin my-app --follow main
+```
+
+The watcher reads committed source files by Git object ID, so a half-written
+file in the checkout does not become a live Rust edit. It never fetches,
+pulls, merges, switches branches or stages changes. When several commits
+arrive during compilation it can skip superseded revisions.
+
+Run these commands in another worktree of the same Git repository.
+
+| Command | What it does |
+| --- | --- |
+| `cargo recast status --json` | Shows the running and attempted revisions, PID, timings, changed names and latest diagnostics. |
+| `cargo recast check --json` | Compiles the candidate diff against the accepted snapshot. No Cargo build or activation. |
+| `cargo recast preview` | Starts a private process with the candidate code and fresh in-memory state. |
+| `cargo recast preview --from-live` | Requests an application-defined checkpoint for the private process. |
+| `cargo recast preview --timeout-ms 5000` | Stops the preview if it runs longer than five seconds. Useful for a window or persistent loop. |
+
+In follow mode, checks and previews combine edits with the accepted revision
+using their common Git ancestor. Conflicts name the file. Worktrees and their
+indexes stay untouched. A check is pinned to the reported revision. Run it
+again if the branch advances before merging. It verifies the reloadable
+candidate only. Keep normal Cargo checks, tests and CI for the whole project.
+
+Status and check return nonzero on a rejected or unavailable revision. Read
+the JSON even on failure. Recast replaces one status file and limits the
+diagnostics and list of functions. It does not capture the app's own output.
+While status says `activating`, the previous revision is the last one
+confirmed. A check can return `busy`. Resume the app if it is paused in a
+debugger, then retry. An unreadable acknowledgement stops further updates
+with `activation_unknown`. Save state and relaunch in that case.
+
+## State and checkpoints
+
+Ordinary Rust values that live outside the replaced function stay alive.
+The running app owns the data. Changes to initialization logic alone do not
+re-run initialization. A loop already on the stack keeps its old body, so
+put recurring work in named functions like `update` and `draw`.
+
+[recast-state](crates/recast-state/src/lib.rs) is a dependency-free optional
+library. Use it from the same revision as the tool.
+
+```toml
+[dependencies]
+recast-state = { git = "https://github.com/poipoi300/cargo-recast" }
+```
+
+```rust
+use recast_state::{Fields, Selection};
+
+let mut fields = Fields::default();
+*fields.with("audio.gain", || 50_u8) = 81;
+let mut trial = fields.clone();
+*trial.field::<u8>("audio.gain") = 5;
+assert_eq!(fields.get("audio.gain"), Some(&81_u8));
+
+let mut menu = Selection::new("settings/audio/device");
+menu.reconcile(&["settings", "settings/audio", "help"], None);
+assert_eq!(menu.path(), "settings/audio");
+```
+
+- `Selection` keeps the current key when available. On removal, it tries an
+  explicit fallback, the nearest surviving ancestor, then the root.
+- `Fields` copies a field on first mutable access in a clone. Its values
+  follow Rust's `Clone` semantics, so shared handles can still alias. A new
+  type gets its default or the supplied fallback. Use `migrate` before reading
+  the new type to convert it, `take_reset` to see a fallback and `retain` to
+  discard retired keys.
+- `Session::offer` encodes app-selected data at a safe point when a preview
+  requests it. `restore` returns the bytes in the preview. The two processes
+  exchange up to 8 MiB through a temporary file. They never merge state back.
+  See the [demo](examples/dashboard/src/main.rs) for the complete loop.
+
+A preview is **not a sandbox**. Use `Session::is_preview` to redirect save
+files and disable external actions. Keep handles, secrets and machine
+resources out of checkpoints. An app with no checkpoint support can still
+use fresh previews. Its normal files, network access and other side effects
+are unchanged.
+
+## What reloads
+
+| Edit | Behavior |
+| --- | --- |
+| Ordinary free function or non-generic inherent method with named arguments | Compiles changed bodies together. One atomic operation switches the active table of typed function pointers. |
+| New plain helper in an existing module | Compiles with the revision. Changing a helper also regenerates previously replaced bodies that might call it. |
+| Revert | Returns the affected slot to its initial implementation. Other slots stay active. |
+| Syntax, compile or load error | Reports the failed candidate and retains the last accepted version. |
+| Struct layout, signature, module topology, imports, dependencies, linked library code, embedded files or entry point | Requires a deliberate rebuild. Save state first if it must survive a relaunch. |
+| Generic, async, unsafe, const, trait or macro-generated functions | These are outside the live slot set. Extract ordinary named work if appropriate. |
+| A typed receiver like `self: Pin<&Self>`, or function-local `static` or `thread_local!` storage | The body stays in the host so an edit cannot silently replace that storage. |
+
+### Limits
+
+- The first launch runs Cargo for dependency resolution and to capture the
+  selected compiler, features and libraries. It type-checks the original
+  binary to discover the files used by rustc. Recast builds a private host
+  from the selected binary's module graph. Edits parse the source snapshot
+  and compile a small dynamic library with that exact compiler. Unchanged
+  submodules can be referenced directly from the host. The tool
+  never silently falls back to a full binary rebuild.
+- Recast rewrites source. Generated files and wider visibility can affect
+  paths, macros and lints. It mirrors the binary's module paths, keeps its
+  crate name and maps diagnostics inside edited bodies to the original
+  lines. Generated declarations can still have different line numbers.
+  Unusual module layouts, custom wrappers, cross compilation, dynamically
+  constructed include paths, crates with custom allocators and proc-macro-heavy
+  entry points may need a normal build. Libraries linked into the selected
+  binary are frozen for the session. The app runs inside a child of Recast,
+  so process metadata such as `current_exe()` can differ.
+- Run the project's normal lint and test commands before shipping a change.
+  A partial revision can leave imports and macros unused. Generated builds
+  relax those lints and the general unused and warnings groups. The original
+  binary goes through its normal type check at startup. Explicit prohibitions
+  on unsafe code still apply to the edited functions.
+- Running calls finish their existing bodies. The next lookup sees the
+  active version. There is no frame-wide transaction or runtime rollback
+  for faulty application logic, panics or side effects.
+- The session retains accepted code while old stack frames, callbacks and
+  destructors might reference it. It stops accepting new code after 512
+  activations. Close and relaunch explicitly to free those mappings. Temporary
+  sources and preview files are scoped to the session. Cargo keeps its
+  ordinary dependency cache.
+- Literal relative paths in `include!`, `include_str!` and `include_bytes!`
+  resolve against a frozen copy of the project inputs. Changes to compiled
+  files in local libraries under this project require a rebuild. Files in
+  external dependency directories are outside the watched tree.
+- Git mode follows local commits to watched source inputs. Runtime reads
+  of assets and configuration still use the filesystem. Recast does not
+  change a project's asset loader.
+
+## Performance and verification
+
+[Measurements](docs/performance.md) include time to the first changed output,
+CPU accounting, isolated previews, raw samples and the reproducible harness.
+For contributor checks, see [AGENTS.md](AGENTS.md).
 
 ## License
 
