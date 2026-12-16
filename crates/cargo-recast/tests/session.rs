@@ -1217,6 +1217,33 @@ fn regression_inactive_first_cfg_keeps_macro_imports_and_lints() {
 }
 
 #[test]
+fn first_frame_follows_the_published_pid_and_status() {
+    let temp = project(false);
+    let root = temp.path().join("main");
+    // The application itself checks, before its first frame, that the session
+    // already names this process and has accepted the baseline.
+    let main = MAIN.replacen(
+        "fn main() -> io::Result<()> {",
+        r#"fn main() -> io::Result<()> {
+    if let Some(dir) = std::env::var_os("RECAST_SESSION") {
+        let dir = std::path::Path::new(&dir);
+        assert!(dir.join("accepted.json").is_file());
+        println!("{}", std::fs::read_to_string(dir.join("status.json"))?);
+    }"#,
+        1,
+    );
+    fs::write(root.join("src/main.rs"), main).unwrap();
+    let live = Live::start(&root, false);
+    let at_entry: Value = serde_json::from_str(&live.frame()).unwrap();
+    let frame = live.frame();
+    assert!(frame.starts_with("Sound"), "{frame}");
+    let status = json(&root, "status");
+    let pid: u64 = frame.rsplit("pid=").next().unwrap().trim().parse().unwrap();
+    assert_eq!(at_entry["pid"], pid, "{at_entry}");
+    assert_eq!(status["pid"], pid, "{status}");
+}
+
+#[test]
 fn regression_cargo_import_and_naming_lints() {
     let temp = project(false);
     let root = temp.path().join("main");

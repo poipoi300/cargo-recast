@@ -101,6 +101,16 @@ impl App {
     }
 }
 
+// The first report is published by atomic rename after accepted.json and
+// contains this child's PID. The lease thread handles a lost parent.
+fn await_status(dir: &Path) -> Result<()> {
+    let status = dir.join("status.json");
+    while !status.try_exists()? {
+        thread::sleep(TICK);
+    }
+    Ok(())
+}
+
 pub fn run() -> Result<Option<bool>> {
     let Some(path) = env::var_os(RUN) else {
         return Ok(None);
@@ -149,6 +159,7 @@ pub fn run() -> Result<Option<bool>> {
             }
             drop(listener);
         });
+        await_status(dir)?;
     }
     // SAFETY: the symbol belongs to this library and remains mapped.
     let success = unsafe { entry() };
@@ -183,4 +194,26 @@ fn install(path: &Path) -> Result<()> {
     // Live callbacks and stack frames may still point at any accepted image.
     std::mem::forget(lib);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    #[test]
+    fn child_waits_for_the_first_published_status() {
+        let dir = tempfile::tempdir().unwrap();
+        let (send, done) = mpsc::channel();
+        let path = dir.path().to_owned();
+        let waiter = thread::spawn(move || {
+            await_status(&path).unwrap();
+            send.send(()).unwrap();
+        });
+        thread::sleep(TICK * 10);
+        assert!(done.try_recv().is_err());
+        disk::write(&dir.path().join("status.json"), &"ready").unwrap();
+        done.recv_timeout(Duration::from_secs(5)).unwrap();
+        waiter.join().unwrap();
+    }
 }
