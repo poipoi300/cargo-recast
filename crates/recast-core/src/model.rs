@@ -30,6 +30,7 @@ pub(crate) enum Member {
 
 pub(crate) struct Extension {
     pub id: Ident,
+    pub deprecated: bool,
     pub visibility: syn::Visibility,
     pub owner: Type,
     pub method: Signature,
@@ -65,6 +66,7 @@ pub(crate) struct Slot {
     pub signature: Signature,
     pub owner: Option<Type>,
     pub trait_path: Option<syn::Path>,
+    pub associated: Vec<Ident>,
     pub pointer: TokenStream,
     pub args: Vec<Ident>,
     pub normal: String,
@@ -290,6 +292,7 @@ impl Slot {
             signature,
             owner: owner.cloned(),
             trait_path: None,
+            associated: vec![],
             pointer: quote!(#bound fn(#(#types),*) #output),
             args,
             normal: body.to_token_stream().to_string(),

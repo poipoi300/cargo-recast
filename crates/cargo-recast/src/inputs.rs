@@ -28,6 +28,7 @@ pub fn capture(cargo: &mut Command, dir: &Path, project: &Path) -> Result<Plan> 
     // Cargo and Git give ordinary paths, canonicalization may not.
     let project = project.canonicalize()?;
     plan.resources = resources(&plan.inputs, &project)?;
+    plan.incomplete_inputs = plan.resources.len() != plan.inputs.len();
     let mut paths = BTreeSet::new();
     let mut generated = BTreeSet::new();
     for line in out.stdout.split(|c| *c == b'\n') {

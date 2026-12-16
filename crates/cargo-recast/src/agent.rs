@@ -38,7 +38,8 @@ pub fn check(project: &Project, dir: &Path, format: &Output) -> Result<bool> {
     let mut attempt = || {
         let next = project.overlay(&setup.target, &accepted)?;
         report.attempted.clone_from(&next.id);
-        let base = Program::candidate(&setup.target.entry, &setup.baseline.files)?;
+        let mut base = Program::candidate(&setup.target.entry, &setup.baseline.files)?;
+        setup.reserve_inputs(&mut base.index);
         let previous = base.index.candidate(&setup.target.entry, &accepted.files)?;
         let (patch, _) = setup.diff(&base.index, &previous.index, &next)?;
         report.record(&patch);
@@ -61,7 +62,8 @@ pub fn check(project: &Project, dir: &Path, format: &Output) -> Result<bool> {
 pub fn preview(project: &Project, dir: &Path, args: &Preview) -> Result<bool> {
     let (setup, accepted, _) = watch::accepted(dir)?;
     let next = project.overlay(&setup.target, &accepted)?;
-    let base = Program::candidate(&setup.target.entry, &setup.baseline.files)?;
+    let mut base = Program::candidate(&setup.target.entry, &setup.baseline.files)?;
+    setup.reserve_inputs(&mut base.index);
     // A new child starts at the host's original table. Reproduce exactly
     // the chosen revision, regardless of updates arriving during this run.
     let (patch, _) = setup.diff(&base.index, &base.index, &next)?;

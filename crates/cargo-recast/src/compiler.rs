@@ -26,6 +26,8 @@ pub struct Plan {
     pub(super) arguments: Vec<String>,
     pub inputs: BTreeSet<PathBuf>,
     pub(super) resources: BTreeSet<PathBuf>,
+    #[serde(default)]
+    pub(super) incomplete_inputs: bool,
     pub(super) frozen: PathBuf,
     pub(super) forbid_unsafe: bool,
     crate_name: String,
@@ -195,7 +197,13 @@ fn diagnostic(line: &str, patch: Option<&Revision>) -> Option<String> {
             .and_then(|p| p.original(path, line))
             .unwrap_or((path, line));
         if data["code"]["code"] == "E0034"
-            && let Some(name) = patch.and_then(|p| p.method_check(path, line))
+            && let Some(patch) = patch
+            && let Some(name) = patch.method_check(path, line).or_else(|| {
+                data["children"]
+                    .as_array()?
+                    .iter()
+                    .find_map(|note| patch.competing_method(note["message"].as_str()?))
+            })
         {
             return Some(format!(
                 "{}:{number}: rebuild required. The method name {name} conflicts with a trait already implemented by this type",
@@ -292,6 +300,7 @@ pub fn wrapper() -> Result<Option<bool>> {
         crate_name: name,
         forbid_unsafe,
         resources: BTreeSet::new(),
+        incomplete_inputs: false,
         frozen: PathBuf::new(),
         root,
         entry,

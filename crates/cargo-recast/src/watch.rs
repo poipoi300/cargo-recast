@@ -31,6 +31,14 @@ pub struct Setup {
 }
 
 impl Setup {
+    pub fn reserve_inputs(&self, index: &mut Index) {
+        index.reserve_inputs(
+            &self.baseline.files,
+            &self.plan.resources,
+            self.plan.incomplete_inputs,
+        );
+    }
+
     pub fn diff(&self, base: &Index, active: &Index, next: &Snapshot) -> Result<(Revision, Index)> {
         // proc_macro2 keeps source maps in thread-local storage. A parser
         // thread per batch releases every span, including rejected inputs.
@@ -88,13 +96,15 @@ pub fn run(project: Project, options: Launch) -> Result<bool> {
         baseline,
     };
     let mut events = Events::new(&project, &setup.target)?;
-    let model = Program::parse(&setup.target.entry, &setup.baseline.files)?;
+    let mut model = Program::parse(&setup.target.entry, &setup.baseline.files)?;
     setup.plan.entry = setup.target.entry.clone();
+    setup.plan.incomplete_inputs |= !setup.plan.resources.is_subset(&setup.target.paths);
     setup.plan.resources.retain(|path| {
         setup.target.paths.contains(path)
             && *path != setup.target.entry
             && !model.modules.contains_key(path)
     });
+    setup.reserve_inputs(&mut model.index);
     setup.plan.compile_host(dir, &model)?;
     let base = model.index;
     let mut active = None;

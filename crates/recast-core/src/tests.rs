@@ -11,6 +11,22 @@ fn parse(main: &str, child: &str) -> Result<Program> {
 }
 
 #[test]
+fn included_names_are_reserved_even_when_the_macro_is_aliased() {
+    let mut host = parse("fn main(){}", "").unwrap().index;
+    let path = PathBuf::from("src/caller.rs");
+    let included = Sources::from([(path.clone(), "model.r#caption()".into())]);
+    host.reserve_inputs(&included, &BTreeSet::from([path.clone()]), false);
+    assert!(!host.fresh("caption"));
+    assert!(host.fresh("another_name"));
+    assert!(!host.opaque_includes);
+    host.reserve_inputs(&Sources::new(), &BTreeSet::from([path]), false);
+    assert!(host.opaque_includes);
+    let mut generated = parse("fn main(){}", "").unwrap().index;
+    generated.reserve_inputs(&Sources::new(), &BTreeSet::new(), true);
+    assert!(generated.opaque_includes);
+}
+
+#[test]
 fn diff_uses_last_accepted_and_reverts_independently() {
     let program = |a, b| {
         parse(

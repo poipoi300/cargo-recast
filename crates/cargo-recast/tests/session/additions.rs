@@ -201,6 +201,18 @@ fn cargo_documentation_rules_apply_to_source_instead_of_generated_symbols() {
 fn an_included_caller_cannot_keep_using_a_shadowed_trait_method() {
     for (include, contents) in [
         (
+            r#"use std::include as inc; inc!("more.rs");"#,
+            "fn caption() -> &'static str { view::Caption.prior_label() }",
+        ),
+        (
+            r#"std::r#include!("more.rs");"#,
+            "fn caption() -> &'static str { view::Caption.prior_label() }",
+        ),
+        (
+            r#"macro_rules! run_inc { ($m:ident) => { $m!("more.rs"); }; } run_inc!(include);"#,
+            "fn caption() -> &'static str { view::Caption.prior_label() }",
+        ),
+        (
             r#"include!(concat!("more", ".rs"));"#,
             "fn caption() -> &'static str { view::Caption.prior_label() }",
         ),
@@ -362,4 +374,108 @@ fn generated_slots_need_neither_unused_lifetimes_nor_public_debug_impls() {
     assert_eq!(active["status"], "updated", "{active}");
     live.input("advance");
     assert_eq!(live.frame(), "2");
+}
+
+#[test]
+fn an_added_helper_keeps_its_inner_attributes_only_inside_the_body() {
+    let original = "pub fn draw(_world: &mut crate::World) -> String { \"start\".into() }";
+    let (_temp, live) = start(original);
+    assert_eq!(live.frame(), "start");
+    let edited = format!(
+        "{}\n#[deny(dead_code)] fn fresh_helper() -> String {{ #![allow(unused_variables)] let unused = 1; \"next\".into() }}",
+        original.replace("\"start\".into()", "fresh_helper()")
+    );
+    live.save(&edited);
+    let result = live.result(|r| r["status"] != "running" && r["status"] != "activating");
+    assert_eq!(output(normal_run(&live.root)), "next");
+    assert_eq!(result["status"], "updated", "{result}");
+    assert_eq!(live.frame(), "next");
+}
+
+#[test]
+fn naming_expectations_only_apply_to_the_original_declaration() {
+    let original = r#"#![deny(non_snake_case, unfulfilled_lint_expectations)]
+        pub struct Pane;
+        impl Pane {
+            #[expect(non_snake_case)]
+            fn oldCaption(&self) -> String { "start".into() }
+        }
+        pub fn draw(_world: &mut crate::World) -> String { Pane.oldCaption() }"#;
+    let (_temp, live) = start(original);
+    assert_eq!(live.frame(), "start");
+    let edited = original.replace("start", "updated");
+    live.save(&edited);
+    let first = live.result(|r| r["status"] != "running" && r["status"] != "activating");
+    assert_eq!(output(normal_run(&live.root)), "updated");
+    assert_eq!(first["status"], "updated", "{first}");
+    assert_eq!(live.frame(), "updated");
+    live.save(&format!("{}\nimpl Pane {{ #[expect(non_snake_case)] pub fn freshCaption(&self) -> String {{ \"new\".into() }} }}", edited.replace("Pane.oldCaption()", "Pane.freshCaption()")));
+    let second =
+        live.result(|r| r["status"] != "activating" && r["attempted"] != first["attempted"]);
+    assert_eq!(output(normal_run(&live.root)), "new");
+    assert_eq!(second["status"], "updated", "{second}");
+    assert_eq!(live.frame(), "new");
+}
+
+#[test]
+fn deprecated_extension_uses_the_callers_lint_policy() {
+    let temp = project(false);
+    let root = temp.path().join("main");
+    let manifest = root.join("Cargo.toml");
+    let old = fs::read_to_string(&manifest).unwrap();
+    fs::write(
+        &manifest,
+        format!("{old}\n[lints.rust]\ndeprecated = \"deny\"\n"),
+    )
+    .unwrap();
+    let original = r#"pub struct Pane;
+        #[allow(deprecated)]
+        pub fn draw(_world: &mut crate::World) -> String { "start".into() }"#;
+    fs::write(root.join("src/view.rs"), original).unwrap();
+    let live = Live::start(&root, false);
+    assert_eq!(live.frame(), "start");
+    live.save(&format!(
+        "{}\nimpl Pane {{ #[deprecated] pub fn fresh_old(&self) -> String {{ \"old\".into() }} }}",
+        original.replace("\"start\".into()", "Pane.fresh_old()")
+    ));
+    let first = live.result(|r| r["status"] != "running" && r["status"] != "activating");
+    assert_eq!(output(normal_run(&root)), "old");
+    assert_eq!(first["status"], "updated", "{first}");
+    assert_eq!(live.frame(), "old");
+}
+
+#[test]
+fn a_trait_imported_by_a_caller_can_conflict_with_an_extension() {
+    let original = r#"#[derive(Debug)] pub struct Pane;
+        pub fn draw(_world: &mut crate::World) -> String { "start".into() }"#;
+    let (_temp, live) = start(original);
+    assert_eq!(live.frame(), "start");
+    live.save(&format!(
+        "{}\nimpl Pane {{ pub fn fmt(&self) -> String {{ \"new\".into() }} }}",
+        original.replace("\"start\".into()", "use std::fmt::Debug; Pane.fmt()")
+    ));
+    let first = live.result(|r| r["status"] != "running" && r["status"] != "activating");
+    assert_eq!(output(normal_run(&live.root)), "new");
+    assert_eq!(first["status"], "rebuild_required", "{first}");
+    assert!(first["error"].as_str().unwrap().contains("fmt"), "{first}");
+}
+
+#[test]
+fn trait_body_on_a_dynamically_sized_struct() {
+    let original = r#"#[repr(transparent)] pub struct Text(str);
+        pub trait Label { fn width(&self) -> usize; }
+        impl Label for Text { fn width(&self) -> usize { self.0.len() } }
+        pub fn draw(_world: &mut crate::World) -> String {
+            let word: &str = "field";
+            // SAFETY: Text is transparent over str with the same lifetime.
+            let value = unsafe { &*(word as *const str as *const Text) };
+            value.width().to_string()
+        }"#;
+    let (_temp, live) = start(original);
+    assert_eq!(live.frame(), "5");
+    live.save(&original.replace("self.0.len()", "self.0.len() + 10"));
+    let first = live.result(|r| r["status"] != "running" && r["status"] != "activating");
+    assert_eq!(output(normal_run(&live.root)), "15");
+    assert_eq!(first["status"], "updated", "{first}");
+    assert_eq!(live.frame(), "15");
 }

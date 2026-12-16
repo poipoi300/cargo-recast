@@ -163,11 +163,12 @@ fn render(
                 last: line,
                 path: method.body.file.clone(),
                 line: name.span().start().line,
-                method_check: Some(name.to_string()),
+                method_check: Some((method.id.to_string(), name.to_string())),
             });
-            output
-                .code
-                .push_str(&quote!(const _: () = { let _ = #owner::#name; };).to_string());
+            let deprecation = method.deprecated.then(|| quote!(#[allow(deprecated)]));
+            output.code.push_str(
+                &quote!(#deprecation const _: () = { let _ = #owner::#name; };).to_string(),
+            );
             output.code.push('\n');
         }
     }
@@ -248,15 +249,13 @@ fn render(
             let attrs = &slot.lints;
             let scope = &module.lints;
             let declaration = declaration(sig);
-            // Keep the original trait as a supertrait. Rust can then
-            // resolve Self::Item even inside macros in the unmodified body.
-            let bound = slot
-                .trait_path
-                .as_ref()
-                .map(|interface| quote!(: ::core::marker::Sized + #interface));
-            output
-                .code
-                .push_str(&quote!(trait #tr #bound { #declaration; }).to_string());
+            // Project the actual associated types into the replacement
+            // impl. Self::Item then works inside macros, with no Sized
+            // constraint on either the original type or its output.
+            let associated = &slot.associated;
+            output.code.push_str(
+                &quote!(trait #tr { #(type #associated: ?Sized;)* #declaration; }).to_string(),
+            );
             if let Some(interface) = &slot.trait_path {
                 // Limit the trait import to this impl. Leave the user's
                 // block intact, including its lints and inner attributes.
@@ -269,6 +268,11 @@ fn render(
                 .code
                 .push_str(&quote!(#scope #attrs impl #tr for #owner).to_string());
             output.code.push_str(" { ");
+            if let Some(interface) = &slot.trait_path {
+                output.code.push_str(
+                    &quote!(#(type #associated = <Self as #interface>::#associated;)*).to_string(),
+                );
+            }
             quote!(<#owner as #tr>::#name)
         } else {
             output.code.push_str(&lints);

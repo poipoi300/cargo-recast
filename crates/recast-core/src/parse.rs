@@ -6,7 +6,7 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use proc_macro2::{Span, TokenStream};
 use quote::{ToTokens, quote};
-use syn::{Block, Ident, ImplItem, Item, Signature, Type, spanned::Spanned, visit::Visit};
+use syn::{Block, Ident, ImplItem, Item, Signature, Type, spanned::Spanned};
 
 use crate::{
     Definition, Index, Program, Sources, generate, imports,
@@ -29,7 +29,6 @@ struct Builder<'a> {
     imports: imports::Imports,
     access: imports::Access,
     resident_names: BTreeSet<String>,
-    opaque_includes: bool,
     strict_docs: bool,
     extensions: Vec<ExtensionImport>,
 }
@@ -49,7 +48,6 @@ pub(super) fn parse(
         imports: imports::Imports::new(),
         access: imports::Access::default(),
         resident_names: BTreeSet::new(),
-        opaque_includes: false,
         strict_docs: false,
         extensions: vec![],
         files,
@@ -101,7 +99,7 @@ pub(super) fn parse(
             imports: builder.imports,
             access: builder.access,
             resident_names: builder.resident_names,
-            opaque_includes: builder.opaque_includes,
+            opaque_includes: false,
             strict_docs: builder.strict_docs,
         },
         root,
@@ -113,12 +111,7 @@ pub(super) fn parse(
 impl Builder<'_> {
     fn record_names(&mut self, text: &str) {
         if self.base.is_none() {
-            // Include names in macro invocations and format strings too.
-            self.resident_names.extend(
-                text.split(|c: char| !c.is_alphanumeric() && c != '_')
-                    .filter(|name| !name.is_empty())
-                    .map(str::to_owned),
-            );
+            crate::record_names(&mut self.resident_names, text);
         }
     }
 
@@ -134,26 +127,6 @@ impl Builder<'_> {
             anyhow::anyhow!("{}:{}:{}: {e}", path.display(), pos.line, pos.column + 1)
         })?;
         self.record_names(text);
-        if self.base.is_none() && text.contains("include") {
-            let mut inputs = crate::includes::Inputs {
-                source: path,
-                paths: vec![],
-                opaque: false,
-            };
-            inputs.visit_file(&file);
-            self.opaque_includes |= inputs.opaque;
-            for input in inputs.paths {
-                if let Some(contents) = self.files.get(&input) {
-                    self.record_names(contents);
-                    self.opaque_includes |= contents.contains("include")
-                        && contents
-                            .parse()
-                            .map_or(true, crate::includes::contains_include);
-                } else {
-                    self.opaque_includes = true;
-                }
-            }
-        }
         self.strict_docs |= denies_docs(&file.attrs);
         let attrs = file.attrs.iter().filter(|a| !literal_doc(a));
         self.shape.insert(
@@ -228,6 +201,7 @@ impl Builder<'_> {
                     let mut attrs = std::mem::take(&mut f.attrs);
                     let semantic = attrs.iter().filter(|a| !literal_doc(a));
                     self.extra.insert(key, quote!(#(#semantic)* #f).to_string());
+                    attrs.retain(|attr| matches!(attr.style, syn::AttrStyle::Outer));
                     filter_generated_lints(&mut attrs);
                     module.members.push(Member::Helper(
                         quote!(#(#attrs)*),
@@ -331,6 +305,7 @@ impl Builder<'_> {
                     {
                         // Freeze included definitions in the host. An edit needs
                         // their imports and lexical macros, never a second static.
+                        self.record_names(contents);
                         let mut inner = syn::parse_file(contents)?;
                         for item in &mut inner.items {
                             if matches!(item, Item::Use(_) | Item::ExternCrate(_))
@@ -409,6 +384,20 @@ impl Builder<'_> {
         allow_extensions: bool,
     ) -> Result<()> {
         let owner = &imp.self_ty;
+        let associated: Vec<_> = imp
+            .items
+            .iter()
+            .filter_map(|item| {
+                if let ImplItem::Type(t) = item
+                    && t.generics.params.is_empty()
+                    && !conditional(&t.attrs)
+                {
+                    Some(t.ident.clone())
+                } else {
+                    None
+                }
+            })
+            .collect();
         let copies = std::mem::take(&mut shape.items);
         for (method, mut copy) in imp.items.iter_mut().zip(copies) {
             if let (ImplItem::Fn(f), ImplItem::Fn(m)) = (method, &mut copy)
@@ -447,19 +436,31 @@ impl Builder<'_> {
                         self.documented_extras.insert(key.clone());
                     }
                     let mut attrs = f.attrs.clone();
+                    attrs.retain(|attr| matches!(attr.style, syn::AttrStyle::Outer));
                     filter_generated_lints(&mut attrs);
-                    let declaration_attrs = attrs.iter().filter(|a| {
-                        ["must_use", "deprecated", "doc", "allow", "deny", "warn"]
-                            .iter()
-                            .any(|name| a.path().is_ident(name))
+                    let declaration_attrs = attrs.iter().filter_map(|a| {
+                        if a.path().is_ident("expect") {
+                            expectation(a, true)
+                        } else {
+                            ["must_use", "deprecated", "doc", "allow", "deny", "warn"]
+                                .iter()
+                                .any(|name| a.path().is_ident(name))
+                                .then(|| a.clone())
+                        }
                     });
-                    let body_attrs = attrs.iter().filter(|a| {
-                        !a.path().is_ident("must_use")
-                            && !a.path().is_ident("deprecated")
-                            && !literal_doc(a)
+                    let body_attrs = attrs.iter().filter_map(|a| {
+                        if a.path().is_ident("expect") {
+                            expectation(a, false)
+                        } else {
+                            (!a.path().is_ident("must_use")
+                                && !a.path().is_ident("deprecated")
+                                && !literal_doc(a))
+                            .then(|| a.clone())
+                        }
                     });
                     module.members.push(Member::Extension(Box::new(Extension {
                         id: import.id.clone(),
+                        deprecated: attrs.iter().any(|a| a.path().is_ident("deprecated")),
                         visibility: f.vis.clone(),
                         owner: (**owner).clone(),
                         method: f.sig.clone(),
@@ -492,6 +493,7 @@ impl Builder<'_> {
                             owner.to_token_stream()
                         );
                         slot.trait_path = Some(interface.clone());
+                        slot.associated.clone_from(&associated);
                     }
                     m.block.stmts.clear();
                 }
@@ -644,12 +646,33 @@ fn filter_generated_lints(attrs: &mut Vec<syn::Attribute>) {
     });
 }
 
+// A method's name is checked on the declaration, but parameters and
+// statements are checked in the body. Each expectation must occur once.
+fn expectation(attr: &syn::Attribute, declaration: bool) -> Option<syn::Attribute> {
+    let options = attr
+        .parse_args_with(syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated)
+        .ok()?;
+    let (reason, lints): (Vec<_>, Vec<_>) = options
+        .into_iter()
+        .partition(|m| m.path().is_ident("reason"));
+    let selected: Vec<_> = lints
+        .into_iter()
+        .filter(|m| {
+            let path = m.path();
+            declaration == (path.is_ident("non_snake_case") || path.is_ident("missing_docs"))
+        })
+        .collect();
+    (!selected.is_empty()).then(|| syn::parse_quote!(#[expect(#(#selected),* #(, #reason)*)]))
+}
+
 // The registration symbol is generated separately from the user's scopes.
 // Carry lint levels onto edits at their original module and function boundaries.
 fn scoped_lints(attrs: &[syn::Attribute]) -> TokenStream {
     let mut lints = TokenStream::new();
     for attr in attrs {
-        if ["allow", "deny", "forbid", "warn", "expect"]
+        if attr.path().is_ident("expect") {
+            expectation(attr, false).to_tokens(&mut lints);
+        } else if ["allow", "deny", "forbid", "warn"]
             .iter()
             .any(|name| attr.path().is_ident(name))
         {

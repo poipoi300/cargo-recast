@@ -80,7 +80,7 @@ struct Location {
     last: usize,
     path: PathBuf,
     line: usize,
-    method_check: Option<String>,
+    method_check: Option<(String, String)>,
 }
 
 impl Revision {
@@ -92,7 +92,19 @@ impl Revision {
 
     /// A generated method reference asks rustc to check for competing traits.
     pub fn method_check(&self, file: &Path, line: usize) -> Option<&str> {
-        self.location(file, line)?.method_check.as_deref()
+        Some(&self.location(file, line)?.method_check.as_ref()?.1)
+    }
+
+    /// A competing trait can be imported only in the caller's scope.
+    pub fn competing_method(&self, note: &str) -> Option<&str> {
+        let mut names = note.split(|c: char| !c.is_alphanumeric() && c != '_');
+        names.find_map(|name| {
+            self.locations
+                .iter()
+                .filter_map(|l| l.method_check.as_ref())
+                .find(|(id, _)| id == name)
+                .map(|(_, method)| method.as_str())
+        })
     }
 
     /// Translate a compiler error in a replacement body back to the editor.
@@ -127,6 +139,24 @@ impl Program {
 }
 
 impl Index {
+    /// Account for every file rustc read through an include, even if the
+    /// invocation was aliased, nested or assembled by another macro.
+    pub fn reserve_inputs(
+        &mut self,
+        files: &Sources,
+        resources: &BTreeSet<PathBuf>,
+        incomplete: bool,
+    ) {
+        self.opaque_includes |= incomplete;
+        for path in resources {
+            if let Some(text) = files.get(path) {
+                record_names(&mut self.resident_names, text);
+            } else {
+                self.opaque_includes = true;
+            }
+        }
+    }
+
     fn fresh(&self, name: &str) -> bool {
         !self.resident_names.contains(name.trim_start_matches("r#"))
     }
@@ -208,6 +238,15 @@ impl Index {
         );
         Ok(())
     }
+}
+
+fn record_names(names: &mut BTreeSet<String>, text: &str) {
+    // Include macro invocations and captures in format strings.
+    names.extend(
+        text.split(|c: char| !c.is_alphanumeric() && c != '_')
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned),
+    );
 }
 
 #[cfg(test)]

@@ -163,14 +163,15 @@ can still use fresh previews.
 | Syntax, compile or load error | Reports the failed candidate and retains the last accepted version. |
 | Struct layout, existing signature, module topology, existing module imports, dependencies, linked library code, embedded files or entry point | Requires a deliberate rebuild. Save state first if it must survive a relaunch. |
 | Existing generic, async, unsafe, const or macro-generated functions | These are outside the live slot set. Extract ordinary named work if appropriate. |
-| Trait definitions, default methods in a trait, generic trait paths and signatures with implicit associated types like `Self::Item` | These remain in the host. Fully qualified types like `<Self as Trait>::Item` can reload. A concrete method body can use the trait's methods, constants and associated types. |
+| Trait definitions, default methods in a trait, generic trait paths and signatures with implicit associated types like `Self::Item` | These remain in the host. Fully qualified types like `<Self as Trait>::Item` can reload. A concrete method body can use the trait's methods, constants and ordinary associated types declared in the impl. Use fully qualified paths for inherited or generic associated types. |
 | A typed receiver like `self: Pin<&Self>`, or function-local `static` or `thread_local!` storage | The body stays in the host so an edit cannot silently replace that storage. |
 
 ### Limits
 
-- A fresh name must be absent from the original module sources, including
-  comments, strings and literal includes. If a code include cannot be
-  inspected, use a local import or a free helper. For new methods, the
+- A fresh name must be absent from the original module sources and the
+  files rustc read through includes. Comments and strings count too.
+  If a generated or external input cannot be inspected, use a local
+  import or a free helper. For new methods, the
   compiler checks for conflicts with traits such as `Clone` and `Iterator`.
   An extension trait cannot override an inherent method. If a name is taken, use
   a free helper that takes the object as an argument or a local import.
