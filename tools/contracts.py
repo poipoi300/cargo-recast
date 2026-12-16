@@ -1,9 +1,9 @@
 """Check the gate registry, build entry points and workspace boundaries."""
 
 import json
-from pathlib import Path
 import subprocess
 import tomllib
+from pathlib import Path
 
 import yaml
 
