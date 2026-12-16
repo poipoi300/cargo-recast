@@ -16,10 +16,14 @@ Install from Git with Rust 1.98 or later.
 cargo install --locked --git https://github.com/poipoi300/cargo-recast cargo-recast
 ```
 
-Run from your Cargo project. For a workspace, select the package and binary.
+Run from your Cargo project. From a virtual workspace root, Recast can
+select a unique binary or example. It respects Cargo's default members
+and `default-run`. Inside a package it stays there. Use `-p` to resolve a
+tie or to choose a different package explicitly.
 
 ```sh
 cargo recast --locked
+cargo recast --locked --bin my-app
 cargo recast --locked -p my-app --bin my-app -- --app-argument
 ```
 
@@ -47,7 +51,7 @@ to your project's `AGENTS.md`. This is optional. It doesn't install Git hooks.
 In a clean checkout of the local branch you want to use, start one watcher.
 
 ```sh
-cargo recast --locked --bin my-app --follow main
+cargo recast --locked -p my-app --bin my-app --follow main
 ```
 
 The watcher reads committed source files by Git object ID, so a half-written
@@ -70,6 +74,12 @@ using their common Git ancestor. Conflicts name the file. Worktrees and their
 indexes stay untouched. A check is pinned to the reported revision. Run it
 again if the branch advances before merging. It verifies the reloadable
 candidate only. Keep normal Cargo checks, tests and CI for the whole project.
+
+One person or coordinating agent can stay in the app and take bug reports.
+Record the running commit, PID, actions, expected result and observation.
+Send each issue to the builder in their worktree. After the fix lands,
+repeat the actions and verify that the PID and unrelated state survived.
+Exercise the new features together once they have all landed.
 
 Status and check return nonzero on a rejected or unavailable revision. Read
 the JSON even on failure. Recast replaces one status file and limits the
@@ -120,26 +130,52 @@ assert_eq!(menu.path(), "settings/audio");
   exchange up to 8 MiB through a temporary file. They never merge state back.
   See the [demo](examples/dashboard/src/main.rs) for the complete loop.
 
-A preview is **not a sandbox**. Use `Session::is_preview` to redirect save
-files and disable external actions. Keep handles, secrets and machine
-resources out of checkpoints. An app with no checkpoint support can still
-use fresh previews. Its normal files, network access and other side effects
-are unchanged.
+In a preview, the first field type reset emits one bounded warning on
+stderr with the field key, both types and the fallback used. It omits
+field values. Use stable, non-sensitive keys. If the reset is unexpected,
+call `Fields::migrate` before accessing the new type and retry the preview
+against the same live state.
+
+Previews share the filesystem and network. Redirect saves to a temporary
+directory that Recast removes on exit. Propagate errors so a failed preview
+cannot accidentally write to the user's saves.
+
+```rust
+let session = recast_state::Session::current();
+let saves = session.preview_dir()?.unwrap_or_else(|| "saves".into());
+```
+
+Use `Session::is_preview` to disable external actions. Keep handles, secrets
+and machine resources out of checkpoints. An app with no checkpoint support
+can still use fresh previews.
 
 ## What reloads
 
 | Edit | Behavior |
 | --- | --- |
 | Ordinary free function or non-generic inherent method with named arguments | Compiles changed bodies together. One atomic operation switches the active table of typed function pointers. |
-| New plain helper in an existing module | Compiles with the revision. Changing a helper also regenerates previously replaced bodies that might call it. |
+| Method in a concrete trait implementation, such as `impl ui::Frame for Screen` | Updates existing trait objects on their next call. Supports ordinary methods on a non-generic struct or enum declared in the same module. |
+| New free helper in an existing module | Compiles with the revision, including helpers with generic parameters or `impl Fn`. Changing a helper also regenerates previously replaced bodies that might call it. |
+| New ordinary method with a fresh name on a local struct or enum | Compiles with the edited callers as an extension trait. The type and its non-generic inherent impl must be in the same module. |
+| New private `use crate::module::function` with a fresh binding | Supports visible, unambiguous local free functions, aliases and grouped imports. When a glob, trait or item macro makes name resolution uncertain, use a full path or put the `use` inside the edited function. |
+| Literal `///` or `//!` text on ordinary functions, methods and modules | Updates the accepted source without consuming a code revision. With `missing_docs` denied, retain a doc comment on documented public items. Attributes that load files or configure code stay significant. |
 | Revert | Returns the affected slot to its initial implementation. Other slots stay active. |
 | Syntax, compile or load error | Reports the failed candidate and retains the last accepted version. |
-| Struct layout, signature, module topology, imports, dependencies, linked library code, embedded files or entry point | Requires a deliberate rebuild. Save state first if it must survive a relaunch. |
-| Generic, async, unsafe, const, trait or macro-generated functions | These are outside the live slot set. Extract ordinary named work if appropriate. |
+| Struct layout, existing signature, module topology, existing module imports, dependencies, linked library code, embedded files or entry point | Requires a deliberate rebuild. Save state first if it must survive a relaunch. |
+| Existing generic, async, unsafe, const or macro-generated functions | These are outside the live slot set. Extract ordinary named work if appropriate. |
+| Trait definitions, default methods in a trait, generic trait paths and signatures with implicit associated types like `Self::Item` | These remain in the host. Fully qualified types like `<Self as Trait>::Item` can reload. A concrete method body can use the trait's methods, constants and associated types. |
 | A typed receiver like `self: Pin<&Self>`, or function-local `static` or `thread_local!` storage | The body stays in the host so an edit cannot silently replace that storage. |
 
 ### Limits
 
+- A fresh name must be absent from the original module sources, including
+  comments, strings and literal includes. If a code include cannot be
+  inspected, use a local import or a free helper. For new methods, the
+  compiler checks for conflicts with traits such as `Clone` and `Iterator`.
+  An extension trait cannot override an inherent method. If a name is taken, use
+  a free helper that takes the object as an argument or a local import.
+  New helpers live with the revision. After a relaunch, normal host
+  restrictions apply to them, including the one on generic functions.
 - The first launch runs Cargo for dependency resolution and to capture the
   selected compiler, features and libraries. It type-checks the original
   binary to discover the files used by rustc. Recast builds a private host
@@ -157,8 +193,9 @@ are unchanged.
   binary are frozen for the session. The app runs inside a child of Recast,
   so process metadata such as `current_exe()` can differ.
 - Run the project's normal lint and test commands before shipping a change.
-  A partial revision can leave imports and macros unused. Generated builds
-  relax those lints and the general unused and warnings groups. The original
+  A partial revision can leave helpers, imports and macros unused. Generated
+  builds relax those lints, the general unused and warnings groups, and the
+  requirement that types exposed to revision code implement Debug. The original
   binary goes through its normal type check at startup. Explicit prohibitions
   on unsafe code still apply to the edited functions.
 - Running calls finish their existing bodies. The next lookup sees the
