@@ -1783,6 +1783,42 @@ fn file_and_module_names_are_stable_across_edits() {
 }
 
 #[test]
+fn accepted_edits_share_only_overridden_slots_and_survive_rejection() {
+    let temp = project(false);
+    let root = temp.path().join("main");
+    let live = Live::start(&root, false);
+    let first = live.frame();
+    let base = root.join("target/recast");
+    let current: String = serde_json::from_slice(&fs::read(base.join("current")).unwrap()).unwrap();
+    let path = base.join(current).join("accepted.json");
+    let read = || serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap();
+    let initial = read();
+    assert_eq!(initial["applied"]["bodies"], serde_json::json!({}));
+    let edit = VIEW.replace("\"Sound\"", "fresh_caption()")
+        + "\nfn fresh_caption() -> &'static str { \"Studio\" }\n";
+    live.save(&edit);
+    assert_eq!(live.frame(), first.replace("Sound", "Studio"));
+    let active = live.result(|r| r["loaded"] == 1);
+    let saved = read();
+    assert_eq!(saved["source"]["id"], active["running"]);
+    assert_eq!(saved["applied"]["bodies"].as_object().unwrap().len(), 1);
+    assert!(saved["applied"]["extra"]["view::fresh_caption"].is_string());
+    assert_eq!(json(&root, "check")["changed"], 0);
+
+    live.save(&edit.replace("\"Studio\"", "missing_function()"));
+    live.result(|r| r["status"] == "rejected");
+    assert_eq!(read(), saved);
+    let check = json(&root, "check");
+    assert_eq!(check["status"], "rejected", "{check}");
+    assert_eq!(check["changed"], 2);
+    live.save(VIEW);
+    assert_eq!(live.frame(), first);
+    live.result(|r| r["loaded"] == 2);
+    assert_eq!(read(), initial);
+    assert_eq!(json(&root, "check")["changed"], 0);
+}
+
+#[test]
 fn nested_edits_checks_and_reverts_keep_the_same_slots_across_processes() {
     let temp = project(true);
     let root = temp.path().join("main");

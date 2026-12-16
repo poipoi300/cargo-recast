@@ -10,7 +10,7 @@ use quote::{ToTokens, quote};
 use syn::{Block, Ident, ImplItem, Item, Signature, Type, spanned::Spanned};
 
 use crate::{
-    Definition, Index, Program, Sources, generate, imports,
+    Applied, Definition, Index, Program, Sources, generate, imports,
     model::{
         Extension, ExtensionImport, Member, Module, Slot, Source, conditional, ordinary, stateless,
     },
@@ -24,7 +24,7 @@ struct Builder<'a> {
     slots: Vec<Option<Box<Slot>>>,
     shape: BTreeMap<PathBuf, Arc<Vec<Definition>>>,
     base: Option<&'a Index>,
-    active: Option<&'a Index>,
+    active: Option<&'a Applied>,
     declared: BTreeSet<String>,
     extra: BTreeMap<String, String>,
     documented_extras: BTreeSet<String>,
@@ -40,7 +40,7 @@ pub(super) fn parse(
     files: &Sources,
     host: bool,
     base: Option<&Index>,
-    active: Option<&Index>,
+    active: Option<&Applied>,
 ) -> Result<Program> {
     let mut builder = Builder {
         host,

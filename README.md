@@ -60,6 +60,8 @@ pulls, merges, switches branches or stages changes. When several commits
 arrive during compilation it can skip superseded revisions.
 
 Run these commands in another worktree of the same Git repository.
+Use the same Recast build as the watcher. The private session format can
+change between releases.
 
 | Command | What it does |
 | --- | --- |
@@ -183,6 +185,9 @@ can still use fresh previews.
   and indexes its modules once per session. The watcher, checks and previews
   share that index. They read the source snapshot and skip parsing entire
   module trees that still match the host and need no replacement code.
+  After an edit, the watcher saves the active overrides with the source.
+  A check compares the candidate directly with those overrides. A preview
+  starts from the original host and applies the full set of changes.
   They compile changed bodies together in a small dynamic library with the
   original compiler. Recast never silently falls back to a full build.
 - Put unrelated functionality in separate module files. A large edited

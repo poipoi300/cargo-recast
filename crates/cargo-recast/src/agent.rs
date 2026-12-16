@@ -1,4 +1,5 @@
 use anyhow::{Context, Result, ensure};
+use recast_core::Applied;
 use std::{
     fs,
     io::Write,
@@ -35,12 +36,9 @@ pub fn check(project: &Project, dir: &Path, format: &Output) -> Result<bool> {
     };
     report.begin("checkout");
     let mut attempt = || {
-        let next = project.overlay(&setup.target, &accepted)?;
+        let next = project.overlay(&setup.target, &accepted.source)?;
         report.attempted.clone_from(&next.id);
-        let previous = (accepted.id != setup.baseline_id)
-            .then(|| setup.candidate(&setup.index, &accepted).map(|p| p.index))
-            .transpose()?;
-        let (patch, _) = setup.diff(previous.as_ref().unwrap_or(&setup.index), &next)?;
+        let (patch, _) = setup.diff(&accepted.applied, &next)?;
         report.record(&patch);
         if !patch.changed.is_empty() {
             let scratch = tempfile::tempdir_in(dir)?;
@@ -60,10 +58,10 @@ pub fn check(project: &Project, dir: &Path, format: &Output) -> Result<bool> {
 
 pub fn preview(project: &Project, dir: &Path, args: &Preview) -> Result<bool> {
     let (setup, accepted, _) = watch::accepted(dir)?;
-    let next = project.overlay(&setup.target, &accepted)?;
+    let next = project.overlay(&setup.target, &accepted.source)?;
     // A new child starts at the host's original table. Reproduce exactly
     // the chosen revision, regardless of updates arriving during this run.
-    let (patch, _) = setup.diff(&setup.index, &next)?;
+    let (patch, _) = setup.diff(&Applied::default(), &next)?;
     let scratch = tempfile::Builder::new()
         .prefix("preview-")
         .tempdir_in(dir.join("requests"))?;
@@ -88,11 +86,14 @@ pub fn preview(project: &Project, dir: &Path, args: &Preview) -> Result<bool> {
         }
         let now: Report = disk::read(&dir.join("status.json"))?;
         ensure!(
-            now.running == accepted.id && now.settled(),
+            now.running == accepted.source.id && now.settled(),
             "the running revision changed during capture. Retry preview"
         );
     }
-    eprintln!("recast: preview {} based on {}", next.id, accepted.id);
+    eprintln!(
+        "recast: preview {} based on {}",
+        next.id, accepted.source.id
+    );
     let mut app = App::start(&setup.plan, dir, &args.args, Some(folder))?;
     if let Some(limit) = args.timeout_ms {
         let start = Instant::now();

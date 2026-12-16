@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, ops::Range, path::PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Index, Sources, generate,
+    Applied, Index, Sources, generate,
     model::{Member, Module},
 };
 
@@ -17,10 +17,10 @@ pub(super) struct Region {
 }
 
 impl Region {
-    pub fn reusable(&self, cursor: usize, base: &Index, active: &Index, next: &Sources) -> bool {
+    pub fn reusable(&self, cursor: usize, base: &Index, active: &Applied, next: &Sources) -> bool {
         self.slots.start == cursor
             // A revert still has to install a reset for every edited slot.
-            && base.bodies.get(self.slots.clone()).is_some_and(|bodies| active.bodies.get(self.slots.clone()) == Some(bodies))
+            && active.bodies.range(self.slots.clone()).next().is_none()
             && self.files.iter().all(|path| next.get(path) == Some(&base.regions[path].source))
     }
 }

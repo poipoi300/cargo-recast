@@ -65,6 +65,15 @@ pub struct Index {
     strict_docs: bool,
 }
 
+/// Overrides relative to one immutable host. Only slots whose bodies
+/// differ from that host have entries. A revert removes the entry.
+#[derive(Default, Serialize, Deserialize)]
+pub struct Applied {
+    bodies: BTreeMap<usize, String>,
+    extra: BTreeMap<String, String>,
+    documented_extras: BTreeSet<String>,
+}
+
 #[derive(Serialize, Deserialize)]
 struct Definition {
     line: usize,
@@ -181,12 +190,44 @@ impl Index {
         active: &Self,
         files: &Sources,
     ) -> Result<Program> {
+        self.candidate_since(entry, &self.applied(active), files)
+    }
+
+    /// Prepare a candidate against a saved set of changes to this host.
+    pub fn candidate_since(
+        &self,
+        entry: &Path,
+        active: &Applied,
+        files: &Sources,
+    ) -> Result<Program> {
         parse::parse(entry, files, false, Some(self), Some(active))
+    }
+
+    fn applied(&self, index: &Self) -> Applied {
+        Applied {
+            bodies: index
+                .bodies
+                .iter()
+                .zip(&self.bodies)
+                .enumerate()
+                .filter(|(_, (now, original))| now != original)
+                .map(|(i, (body, _))| (i, body.clone()))
+                .collect(),
+            extra: index.extra.clone(),
+            documented_extras: index.documented_extras.clone(),
+        }
     }
 
     /// Produce one loadable revision. Returning to the host version clears its slot.
     pub fn changes(&self, accepted: &Self, next: &Program) -> Result<Revision> {
         self.compatible(accepted)?;
+        self.changes_since(&self.applied(accepted), next)
+            .map(|(patch, _)| patch)
+    }
+
+    /// Return the revision and its complete set of overrides. Publish the
+    /// latter only after the application acknowledges the revision.
+    pub fn changes_since(&self, accepted: &Applied, next: &Program) -> Result<(Revision, Applied)> {
         self.compatible(&next.index)?;
         let helpers: BTreeSet<_> = accepted
             .extra
@@ -205,8 +246,8 @@ impl Index {
         let mut edits = Vec::with_capacity(next.slots.len());
         for (i, slot) in next.slots.iter().enumerate() {
             let body = &next.index.bodies[i];
-            let changed =
-                body != &accepted.bodies[i] || (!helpers.is_empty() && body != &self.bodies[i]);
+            let previous = accepted.bodies.get(&i).unwrap_or(&self.bodies[i]);
+            let changed = body != previous || (!helpers.is_empty() && body != &self.bodies[i]);
             ensure!(
                 !changed || slot.is_some(),
                 "revision prepared against a different active snapshot"
@@ -215,7 +256,7 @@ impl Index {
         }
         let mut patch = generate::revision(&next.root, &self.bodies, &edits, &next.extensions);
         patch.changed.extend(helpers);
-        Ok(patch)
+        Ok((patch, self.applied(&next.index)))
     }
 
     fn compatible(&self, other: &Self) -> Result<()> {

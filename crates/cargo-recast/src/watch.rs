@@ -10,7 +10,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use recast_core::{Index, Program, Revision};
+use recast_core::{Applied, Index, Program, Revision};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -29,6 +29,13 @@ pub struct Setup {
     pub target: Target,
     pub baseline_id: String,
     pub index: Index,
+}
+
+// An agent must read the sources and slot overrides from the same save.
+#[derive(Serialize, Deserialize)]
+pub struct Accepted {
+    pub source: Snapshot,
+    pub applied: Applied,
 }
 
 fn with_parser<T: Send>(f: impl FnOnce() -> Result<T> + Send) -> Result<T> {
@@ -67,26 +74,27 @@ impl Setup {
                 .index
                 .reserve_inputs(&baseline.files, &plan.resources, plan.incomplete_inputs);
             plan.compile_host(dir, &model)?;
-            disk::write(&dir.join("accepted.json"), &baseline)?;
             let setup = Self {
                 plan,
                 target,
-                baseline_id: baseline.id,
+                baseline_id: baseline.id.clone(),
                 index: model.index,
             };
+            let accepted = Accepted {
+                source: baseline,
+                applied: Applied::default(),
+            };
+            disk::write(&dir.join("accepted.json"), &accepted)?;
             disk::write(&path, &setup)
         })?;
         Ok((disk::read(&path)?, events))
     }
 
-    pub fn candidate(&self, active: &Index, next: &Snapshot) -> Result<Program> {
-        self.index
-            .candidate_reusing(&self.target.entry, active, &next.files)
-    }
-
-    pub fn diff(&self, active: &Index, next: &Snapshot) -> Result<(Revision, Index)> {
+    pub fn diff(&self, active: &Applied, next: &Snapshot) -> Result<(Revision, Applied)> {
         with_parser(|| {
-            let mut candidate = self.candidate(active, next)?;
+            let mut candidate =
+                self.index
+                    .candidate_since(&self.target.entry, active, &next.files)?;
             if self.plan.forbid_unsafe {
                 candidate.forbid_unsafe_code();
             }
@@ -96,7 +104,7 @@ impl Setup {
             }) {
                 candidate.require_docs();
             }
-            Ok((self.index.changes(active, &candidate)?, candidate.index))
+            self.index.changes_since(active, &candidate)
         })
     }
 
@@ -123,7 +131,7 @@ pub fn run(project: Project, options: Launch) -> Result<bool> {
     let flag = cancel.clone();
     ctrlc::set_handler(move || flag.store(true, Ordering::Release))?;
     let (setup, mut events) = Setup::prepare(&project, &options, dir)?;
-    let mut active = None;
+    let mut active = Applied::default();
     fs::create_dir(dir.join("requests"))?;
     let mut app = App::start(&setup.plan, dir, &options.args, None)?;
     let mut report = Report::ready(
@@ -170,11 +178,11 @@ pub fn run(project: Project, options: Launch) -> Result<bool> {
         };
         last.clone_from(&next.id);
         report.begin(&last);
-        let mut change = || -> Result<Option<Index>> {
-            let (patch, index) = setup.diff(active.as_ref().unwrap_or(&setup.index), &next)?;
+        let mut change = || -> Result<Option<Applied>> {
+            let (patch, applied) = setup.diff(&active, &next)?;
             report.record(&patch);
             if patch.changed.is_empty() {
-                return Ok(Some(index));
+                return Ok(Some(applied));
             }
             ensure!(report.loaded < CAPACITY, "revision limit reached");
             ticket += 1;
@@ -201,17 +209,21 @@ pub fn run(project: Project, options: Launch) -> Result<bool> {
                 anyhow::bail!("{message}");
             }
             report.loaded += 1;
-            Ok(Some(index))
+            Ok(Some(applied))
         };
         let result = match change() {
             Ok(None) => {
                 first = true;
                 continue;
             }
-            Ok(Some(index)) => {
-                active = Some(index);
+            Ok(Some(applied)) => {
                 report.running.clone_from(&next.id);
-                disk::write(&dir.join("accepted.json"), &next)?;
+                let accepted = Accepted {
+                    source: next,
+                    applied,
+                };
+                disk::write(&dir.join("accepted.json"), &accepted)?;
+                active = accepted.applied;
                 Ok(if report.changed == 0 {
                     "unchanged"
                 } else {
@@ -230,12 +242,13 @@ pub fn run(project: Project, options: Launch) -> Result<bool> {
     }
 }
 
-pub fn accepted(dir: &Path) -> Result<(Setup, Snapshot, Report)> {
+pub fn accepted(dir: &Path) -> Result<(Setup, Accepted, Report)> {
     let setup = disk::read(&dir.join("setup.json"))?;
-    let snapshot: Snapshot = disk::read(&dir.join("accepted.json"))?;
+    let snapshot: Accepted = disk::read(&dir.join("accepted.json"))
+        .context("cannot read the accepted revision. Check that the watcher is running and uses the same Recast build")?;
     let report: Report = disk::read(&dir.join("status.json"))?;
     ensure!(
-        report.running == snapshot.id && report.settled(),
+        report.running == snapshot.source.id && report.settled(),
         "activation pending or unknown. Check cargo recast status before retrying"
     );
     Ok((setup, snapshot, report))
