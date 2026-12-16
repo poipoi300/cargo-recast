@@ -26,10 +26,56 @@ impl Session {
         self.preview.is_some()
     }
 
+    fn preview_root(&self) -> io::Result<Option<&Path>> {
+        let Some(dir) = self.preview.as_deref() else {
+            return Ok(None);
+        };
+        // Recast supplies an absolute, already-created temporary directory.
+        // Even a broken preview must never fall back to the working directory.
+        // A trailing separator would otherwise tell the OS to follow
+        // a final symlink even when inspecting it with symlink_metadata.
+        let dir = dir.components().as_path();
+        if !dir.is_absolute() || !fs::symlink_metadata(dir)?.is_dir() {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                "invalid preview directory",
+            ));
+        }
+        Ok(Some(dir))
+    }
+
+    /// A disposable directory for this preview's saves and other output.
+    /// Returns `None` in the live app. Propagate errors so a failed preview
+    /// directory never falls through to the user's actual saves.
+    ///
+    /// ```
+    /// # fn save_root() -> std::io::Result<std::path::PathBuf> {
+    /// let session = recast_state::Session::current();
+    /// let root = session.preview_dir()?.unwrap_or_else(|| "saves".into());
+    /// # Ok(root)
+    /// # }
+    /// ```
+    pub fn preview_dir(&self) -> io::Result<Option<PathBuf>> {
+        let Some(dir) = self.preview_root()? else {
+            return Ok(None);
+        };
+        let path = dir.join("files");
+        // Create only our child. Never resurrect a vanished session or
+        // follow a link from the preview into the application's real saves.
+        match fs::create_dir(&path) {
+            Ok(()) => {}
+            Err(e)
+                if e.kind() == ErrorKind::AlreadyExists
+                    && fs::symlink_metadata(&path)?.is_dir() => {}
+            Err(e) => return Err(e),
+        }
+        Ok(Some(path))
+    }
+
     /// Returns the host's chosen bytes only for a preview started with
     /// `--from-live`. Decode and validate them in the application.
     pub fn restore(&self) -> io::Result<Option<Vec<u8>>> {
-        let Some(dir) = &self.preview else {
+        let Some(dir) = self.preview_root()? else {
             return Ok(None);
         };
         let path = dir.join("state");

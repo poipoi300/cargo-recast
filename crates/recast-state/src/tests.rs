@@ -66,6 +66,45 @@ fn migration_is_idempotent_and_forks_only_clone_changed_values() {
 }
 
 #[test]
+fn invalid_preview_roots_never_create_unmanaged_files() {
+    let root = std::env::temp_dir().join(format!("recast-missing-{}", std::process::id()));
+    for path in [std::path::PathBuf::new(), "relative".into(), root.clone()] {
+        let preview = Session {
+            live: None,
+            preview: Some(path),
+        };
+        assert!(preview.is_preview());
+        assert!(preview.preview_dir().is_err());
+        assert!(preview.restore().is_err());
+    }
+    assert!(!root.exists());
+    std::fs::create_dir(&root).unwrap();
+    let preview = Session {
+        live: None,
+        preview: Some(root.clone()),
+    };
+    std::fs::write(root.join("files"), b"reserved").unwrap();
+    assert!(preview.preview_dir().is_err());
+    assert_eq!(std::fs::read(root.join("files")).unwrap(), b"reserved");
+    #[cfg(unix)]
+    {
+        std::fs::remove_file(root.join("files")).unwrap();
+        std::os::unix::fs::symlink(std::env::temp_dir(), root.join("files")).unwrap();
+        assert!(preview.preview_dir().is_err());
+        let alias = root.join("alias");
+        std::os::unix::fs::symlink(&root, &alias).unwrap();
+        for dir in [alias.clone(), alias.join("")] {
+            let linked = Session {
+                live: None,
+                preview: Some(dir),
+            };
+            assert!(linked.restore().is_err());
+        }
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn two_previews_get_only_the_exported_bytes() {
     let root = std::env::temp_dir().join(format!("recast-state-{}", std::process::id()));
     let requests = root.join("requests");
@@ -74,6 +113,7 @@ fn two_previews_get_only_the_exported_bytes() {
         preview: None,
     };
     assert!(live.restore().unwrap().is_none());
+    assert_eq!(live.preview_dir().unwrap(), None);
     assert!(!live.is_preview());
     std::fs::create_dir_all(&requests).unwrap();
     let a = requests.join("preview-a");
@@ -88,9 +128,13 @@ fn two_previews_get_only_the_exported_bytes() {
     for dir in [a, b] {
         let preview = Session {
             live: None,
-            preview: Some(dir),
+            preview: Some(dir.clone()),
         };
         assert!(preview.is_preview());
+        let files = preview.preview_dir().unwrap().unwrap();
+        assert!(files.is_dir());
+        assert_eq!(files.parent(), Some(dir.as_path()));
+        assert_eq!(preview.preview_dir().unwrap().unwrap(), files);
         assert_eq!(preview.restore().unwrap().unwrap(), [2, 3, 4]);
         assert_eq!(preview.offer(Vec::new).unwrap(), 0);
     }

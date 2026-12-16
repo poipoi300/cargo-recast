@@ -1,7 +1,8 @@
 use std::{
     any::{Any, type_name},
     collections::BTreeMap,
-    sync::Arc,
+    io::Write,
+    sync::{Arc, Once},
 };
 
 trait Stored: Any + Send + Sync {
@@ -49,6 +50,25 @@ pub struct Reset {
     pub current: &'static str,
 }
 
+impl Reset {
+    // A preview may render thousands of frames, including repeated reads of
+    // the same incompatible key. Print one actionable line for the agent.
+    fn warn_preview(&self, fallback: &str) {
+        static FIRST: Once = Once::new();
+        if FIRST.is_completed() || !crate::Session::current().is_preview() {
+            return;
+        }
+        FIRST.call_once(|| {
+            let label = |text: &str| text.escape_debug().take(80).collect::<String>();
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "recast: preview reset field '{}' from {} to {} using {}. To preserve it, call Fields::migrate before reading the new type.",
+                label(&self.key), label(self.previous), label(self.current), fallback
+            );
+        });
+    }
+}
+
 /// Named, copy-on-write state. Cloning the store shares each value until
 /// the first mutable access. Values must have the desired Clone semantics.
 /// Cloning an Arc to shared interior mutability will still share that data.
@@ -75,7 +95,7 @@ impl Fields {
 
     /// Use the type's default on first access or an incompatible edit.
     pub fn field<T: Default + Clone + Send + Sync + 'static>(&mut self, key: &str) -> &mut T {
-        self.with(key, T::default)
+        self.resolve(key, T::default, "Default::default()")
     }
 
     /// Specify the fallback value. Matching existing state always wins.
@@ -84,14 +104,25 @@ impl Fields {
         key: &str,
         fallback: impl FnOnce() -> T,
     ) -> &mut T {
+        self.resolve(key, fallback, "the supplied fallback")
+    }
+
+    fn resolve<T: Clone + Send + Sync + 'static>(
+        &mut self,
+        key: &str,
+        fallback: impl FnOnce() -> T,
+        description: &str,
+    ) -> &mut T {
         if self.get::<T>(key).is_none() {
             let next = Value::new(fallback());
             if let Some(old) = self.data.insert(key.into(), next) {
-                self.reset = Some(Reset {
+                let reset = Reset {
                     key: key.into(),
                     previous: old.kind,
                     current: type_name::<T>(),
-                });
+                };
+                reset.warn_preview(description);
+                self.reset = Some(reset);
             }
         }
         let value = Arc::make_mut(self.data.get_mut(key).unwrap());

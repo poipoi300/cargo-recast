@@ -765,6 +765,100 @@ fn main() {
 }
 
 #[test]
+fn preview_reports_the_first_field_reset_without_disclosing_its_value() {
+    let temp = project(true);
+    let root = temp.path().join("main");
+    let mut live = Live::start(&root, true);
+    let initial = live.frame();
+    live.input("walk 9");
+    let moved = live.frame();
+    assert_eq!(moved, initial.replace("x=40", "x=49"));
+    let field = "*world.fields.with(\"volume\", || 50_u8)";
+    let preview = || cli(&root, &["preview", "--from-live", "--timeout-ms", "5000"]);
+    for (fallback, hint, excluded) in [
+        (
+            "world.fields.field::<String>(\"volume\")",
+            "Default::default",
+            "supplied fallback",
+        ),
+        (
+            "world.fields.with(\"volume\", || String::from(\"private value\"))",
+            "supplied fallback",
+            "Default::default",
+        ),
+    ] {
+        let change = format!(
+            r#"{{ for _ in 0..100 {{
+            let _ = {fallback};
+            let _ = world.fields.field::<u8>("volume");
+        }} 99 }}"#
+        );
+        live.save(&VIEW.replace(field, &change));
+        let result = preview();
+        let stderr = String::from_utf8(result.stderr.clone()).unwrap();
+        assert!(output(result).contains("volume=99"));
+        assert_eq!(stderr.matches("preview reset").count(), 1, "{stderr}");
+        assert!(!stderr.contains(excluded), "{stderr}");
+        for expected in ["volume", "u8", "String", hint, "Fields::migrate"] {
+            assert!(stderr.contains(expected), "{stderr}");
+        }
+        assert!(
+            !stderr.contains("private value") && stderr.len() < 1024,
+            "{stderr}"
+        );
+    }
+    let migrated = r#"{ world.fields.migrate("volume", |v: &u8| u32::from(*v) + 2); *world.fields.field::<u32>("volume") }"#;
+    live.save(&VIEW.replace(field, migrated));
+    let result = preview();
+    assert!(!String::from_utf8_lossy(&result.stderr).contains("preview reset"));
+    assert!(output(result).contains("volume=52"));
+    live.input("walk 1");
+    assert_eq!(live.frame(), initial.replace("x=40", "x=50"));
+}
+
+#[test]
+fn preview_output_directory_is_disposable_and_separate_per_invocation() {
+    let temp = project(true);
+    let root = temp.path().join("main");
+    let live = Live::start(&root, true);
+    let initial = live.frame();
+    let changed = VIEW.replace(
+        "    \"Sound\"",
+        r#"    let session = recast_state::Session::current();
+    let dir = session.preview_dir().unwrap().unwrap();
+    let output = dir.join("slot.save");
+    std::fs::write(&output, "trial").unwrap();
+    assert_eq!(std::fs::read_to_string(&output).unwrap(), "trial");
+    println!("{}", dir.display());
+    "Preview""#,
+    );
+    live.save(&changed);
+    let preview = || {
+        let out = output(cli(&root, &["preview", "--timeout-ms", "5000"]));
+        assert!(out.contains("Preview  x=40"));
+        let dir = PathBuf::from(out.lines().next().unwrap());
+        assert!(!dir.exists());
+        dir
+    };
+    assert_ne!(preview(), preview());
+    live.save(&changed.replace(
+        "\"Preview\"",
+        "std::thread::sleep(std::time::Duration::from_secs(30)); \"Preview\"",
+    ));
+    let timed = cli(&root, &["preview", "--timeout-ms", "1200"]);
+    assert!(
+        String::from_utf8_lossy(&timed.stderr).contains("preview timed out"),
+        "{timed:?}"
+    );
+    let path = String::from_utf8(timed.stdout).unwrap();
+    let private = PathBuf::from(path.trim());
+    assert!(private.is_absolute() && !private.exists(), "{private:?}");
+    assert!(!root.join("slot.save").exists());
+    assert_eq!(json(&root, "status")["loaded"], 0);
+    assert!(initial.contains("Sound"));
+}
+
+#[test]
 fn timed_preview_reaps_only_its_private_process() {
     let temp = project(false);
     let root = temp.path().join("main");
