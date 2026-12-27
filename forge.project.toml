@@ -11,7 +11,8 @@ default_branch = "main"
 docs = "README.md"
 
 [forge]
-template_revision = "1f1ed04c45f5e061525730bb9451f56674141169"
+template_revision = "1e295c2b47d65a2274388cd154866626ec6f404a"
+aligned_at = 2026-12-27T09:36:12Z
 
 [v1]
 source = "github-milestone"
@@ -145,3 +146,15 @@ id = "doc-tests"
 label = "Run documentation tests"
 stage = "push"
 argv = ["uv", "run", "--locked", "pre-commit", "run", "doc-tests", "--hook-stage", "pre-push", "--all-files"]
+
+[[metrics]]
+id = "searches-found"
+label = "Searches that find this repo"
+interval_s = 43200
+source = { kind = "command", timeout_s = 300, argv = ["uvx", "--from", "git+https://github.com/poipoi300/forge@1e295c2b47d65a2274388cd154866626ec6f404a", "forge", "seo", "metric", "searches-found"] }
+
+[[metrics]]
+id = "visitors"
+label = "Visitors"
+interval_s = 43200
+source = { kind = "command", timeout_s = 300, argv = ["uvx", "--from", "git+https://github.com/poipoi300/forge@1e295c2b47d65a2274388cd154866626ec6f404a", "forge", "seo", "metric", "visitors"] }

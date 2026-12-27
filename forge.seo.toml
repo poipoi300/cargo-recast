@@ -1,0 +1,5 @@
+schema = 1
+repo = "poipoi300/cargo-recast"
+description = "Hot reload for Rust: edit functions while your app runs and keep its state. Experimental Cargo subcommand, no annotations needed for ordinary function edits."
+topics = ["cargo-plugin", "cargo-subcommand", "developer-tools", "hot-reload", "hot-reloading", "live-reload", "rust"]
+searches = ["rust hot reload", "cargo hot reload", "rust live reload"]

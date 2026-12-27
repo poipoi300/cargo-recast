@@ -38,7 +38,7 @@ A **snapshot** describes the functions that will run after activation.
 
 ## Working rules from forge
 
-- [A note from the maintainer](https://github.com/poipoi300/forge/blob/1f1ed04c45f5e061525730bb9451f56674141169/AGENTS.md#a-note-from-the-maintainer)
-- [Verifying](https://github.com/poipoi300/forge/blob/1f1ed04c45f5e061525730bb9451f56674141169/AGENTS.md#verifying)
-- [Commits](https://github.com/poipoi300/forge/blob/1f1ed04c45f5e061525730bb9451f56674141169/AGENTS.md#commits)
-- [Taste](https://github.com/poipoi300/forge/blob/1f1ed04c45f5e061525730bb9451f56674141169/AGENTS.md#taste)
+- [A note from the maintainer](https://github.com/poipoi300/forge/blob/1e295c2b47d65a2274388cd154866626ec6f404a/AGENTS.md#a-note-from-the-maintainer)
+- [Verifying](https://github.com/poipoi300/forge/blob/1e295c2b47d65a2274388cd154866626ec6f404a/AGENTS.md#verifying)
+- [Commits](https://github.com/poipoi300/forge/blob/1e295c2b47d65a2274388cd154866626ec6f404a/AGENTS.md#commits)
+- [Taste](https://github.com/poipoi300/forge/blob/1e295c2b47d65a2274388cd154866626ec6f404a/AGENTS.md#taste)

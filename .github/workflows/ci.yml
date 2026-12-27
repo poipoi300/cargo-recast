@@ -4,7 +4,7 @@ permissions:
   contents: read
 jobs:
   gates:
-    uses: poipoi300/forge/.github/workflows/gates.yml@1f1ed04c45f5e061525730bb9451f56674141169
+    uses: poipoi300/forge/.github/workflows/gates.yml@1e295c2b47d65a2274388cd154866626ec6f404a
     with:
       rust: true
       scanners: true
